@@ -76,9 +76,17 @@ function createScout({ db, getJson, details, ageDays = 60 }) {
   async function watcherCandidates(signal) {
     if (getSetting('rowatcher_blocked_until') > Date.now()) throw new Error('RoWatcher cooldown active');
     const all = [];
-    for (const page of PAGES) {
+    // Alternate two pages and one page per scan to stay within the daily budget.
+    const scan = getSetting('rowatcher_scan_count');
+    const pageCount = scan % 2 === 0 ? 2 : 1;
+    setSetting('rowatcher_scan_count', scan + 1);
+    let cursor = getSetting('rowatcher_page_cursor') % PAGES.length;
+    for (let i = 0; i < pageCount; i++) {
+      const page = PAGES[cursor];
       try {
         reserveRequest();
+        cursor = (cursor + 1) % PAGES.length;
+        setSetting('rowatcher_page_cursor', cursor);
         const result = await getJson('https://rowatcher.com/api/v1/games', { sort: 'ccuDelta24h', page: String(page) }, signal);
         for (const g of result.data || []) {
           const normalized = normalizeWatcher(g);

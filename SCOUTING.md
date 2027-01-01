@@ -7,7 +7,8 @@ if it differs from the default. Keep the token out of the repository.
 ## Discord commands
 
 - `/scan` searches now and posts up to five previously unposted candidates.
-- `/start` scans every 30 minutes. `/stop` stops it.
+- `/start` scans every 10 minutes. `/stop` stops it. Candidate batches are
+  spaced by one minute.
 - `/scout-add game:<Roblox URL or universe ID> ad_observed:true` tracks a game
   you personally saw marked **Ad**. Omit the flag if you did not see an ad.
 - `/game` looks up a universe ID. `/about` shows the current settings.
@@ -23,7 +24,9 @@ limit can be changed with `MAX_GAME_AGE_DAYS`. Creation time is a proxy for
 release date and can differ from the actual launch.
 
 Growth data comes from [RoWatcher](https://rowatcher.com/) and locally stored
-samples. The bot respects a daily request budget and pauses the provider after
+samples. Scans rotate through pages, alternating two requests and one request
+per scan. At ten-minute intervals this uses about 216 requests per day before
+manual scans or retries. The bot respects a daily request budget and pauses the provider after
 rate limits. It can use Roblox Charts and tracked games when available.
 Sponsorship is marked unverified unless a scout explicitly records seeing the
 ad. An observed ad flag expires after 48 hours.

@@ -47,3 +47,17 @@ test('tracks manually observed ads and preserves partial provider results', asyn
   assert.equal(db.prepare('SELECT count(*) AS n FROM scout_budget').get().n, 1);
   db.close();
 });
+
+test('rotates provider pages across ten-minute scans', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER)');
+  const pages = [];
+  const scout = createScout({ db, getJson: async (_, params) => {
+    pages.push(Number(params.page));
+    return { data: [] };
+  }, details: async () => [] });
+  for (let i = 0; i < 4; i++) await scout.discover();
+  assert.deepEqual(pages, [10, 30, 40, 50, 10, 30]);
+  assert.equal(db.prepare('SELECT count FROM scout_budget').get().count, 6);
+  db.close();
+});

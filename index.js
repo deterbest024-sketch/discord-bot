@@ -10,6 +10,7 @@ const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
 const AGE_DAYS = Math.max(1, Number(process.env.MAX_GAME_AGE_DAYS) || 60);
 const INTERVAL = Math.max(3000, (Number(process.env.REQUEST_INTERVAL) || 5) * 1000);
+const SEARCH_INTERVAL_MS = 10 * 60 * 1000;
 const MIN_CCU = 20, MAX_CCU = 2000, MAX_VISITS = 1000000;
 const BATCH_SIZE = 10, MAX_IDS = 300, MAX_PAGES = 30;
 const WORDS = ['obby', 'simulator', 'tycoon', 'roleplay', 'horror', 'survival', 'adventure', 'building', 'pet', 'racing'];
@@ -346,7 +347,7 @@ async function automaticSearch(guild, channel, controller) {
       console.error('Automatic search:', error.message);
     }
     scoutPhase = 'Waiting for next search';
-    nextActionAt = Math.max(started + 1800000, Date.now() + 60000);
+    nextActionAt = Math.max(started + SEARCH_INTERVAL_MS, Date.now() + 60000);
     try { await sleep(nextActionAt - Date.now(), undefined, { signal }); } catch { break; }
   }
 }
@@ -391,7 +392,7 @@ client.on(Events.InteractionCreate, async interaction => {
   try {
     if (interaction.guildId !== GUILD_ID) return await interaction.reply({ content: 'Use this command in the configured server.', ephemeral: true });
     if (interaction.commandName === 'about')
-      return await interaction.reply(`Scouting • age ≤ ${AGE_DAYS} days • prefers 10–200 CCU and ≤200k visits • scans every 30 minutes. Use /scout-add to track a game and mark an observed Ad. Sponsorship and quality need human review.`);
+      return await interaction.reply(`Scouting • age ≤ ${AGE_DAYS} days • prefers 10–200 CCU and ≤200k visits • scans every 10 minutes. Use /scout-add to track a game and mark an observed Ad. Sponsorship and quality need human review.`);
     if (interaction.commandName === 'status') {
       const next = nextActionAt ? ` · Next action <t:${Math.floor(nextActionAt / 1000)}:R>` : '';
       const last = lastRound ? ` · Last round: ${lastRound.posted} posted <t:${Math.floor(lastRound.at / 1000)}:R>` : '';
