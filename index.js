@@ -14,11 +14,20 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS games (game_id INTEGER PRIMARY KEY, keyword TEXT, name TEXT, players INTEGER, visits INTEGER, image TEXT);
   CREATE TABLE IF NOT EXISTS batches (batch_no INTEGER PRIMARY KEY, keyword TEXT, channel_id TEXT, game_count INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER);
+  CREATE TABLE IF NOT EXISTS creators (id INTEGER, type TEXT, PRIMARY KEY (id, type));
   INSERT OR IGNORE INTO settings (name, value) VALUES ('next_batch', 1);
 `);
 
 // One queue for all Roblox requests, including manual and automatic scans.
 let queue = Promise.resolve(), nextRequest = 0, rateLimitStreak = 0;
+let searchBlockedUntil = 0, searchFailures = 0;
+const SEARCH_PATH = '/search-api/omni-search';
+function searchCooldownError() {
+  const error = new Error('Roblox search is cooling down');
+  error.rateLimited = true;
+  error.permanent = true;
+  return error;
+}
 function retryDelay(value, fallback) {
   if (!value) return fallback;
   const seconds = Number(value);
@@ -29,12 +38,22 @@ function retryDelay(value, fallback) {
 function getJson(url, params = {}, signal) {
   const run = async () => {
     const target = new URL(url);
+    if (target.pathname === SEARCH_PATH && Date.now() < searchBlockedUntil) throw searchCooldownError();
     for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
     for (let attempt = 0; attempt < 5; attempt++) {
       await sleep(Math.max(0, nextRequest - Date.now()), undefined, { signal });
       try {
         const timeout = AbortSignal.timeout(40000);
         const response = await fetch(target, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+        if (response.status === 429 && target.pathname === SEARCH_PATH) {
+          searchFailures++;
+          const delay = Math.max(Math.min(3600000, 900000 * 2 ** Math.min(searchFailures - 1, 2)),
+            retryDelay(response.headers.get('retry-after'), 0));
+          searchBlockedUntil = Date.now() + delay + Math.random() * 1000;
+          await response.body?.cancel();
+          console.log(`Roblox search HTTP 429. Paused for ${Math.ceil((searchBlockedUntil - Date.now()) / 1000)}s; using creator listings.`);
+          throw searchCooldownError();
+        }
         if (response.status === 429 || response.status >= 500) {
           if (response.status === 429) rateLimitStreak++;
           const minimum = response.status === 429
@@ -59,6 +78,7 @@ function getJson(url, params = {}, signal) {
           throw error;
         }
         const data = await response.json();
+        if (target.pathname === SEARCH_PATH) searchFailures = 0;
         rateLimitStreak = 0;
         return data;
       } catch (error) {
@@ -88,6 +108,7 @@ function collectIds(obj, universes, places) {
   }
 }
 async function search(keyword, signal) {
+  if (Date.now() < searchBlockedUntil) throw searchCooldownError();
   const universes = new Set(), places = new Set(), sessionId = require('node:crypto').randomUUID();
   let token = '';
   for (let page = 0; page < MAX_PAGES && universes.size < MAX_IDS; page++) {
@@ -106,6 +127,35 @@ async function search(keyword, signal) {
   }
   return [...universes].slice(0, MAX_IDS);
 }
+// Public universe IDs used to seed creator discovery when search is unavailable.
+const SEED_UNIVERSES = [703124385, 9826773514, 3439336249, 10766009412, 6183826828, 8670559025, 12060141, 2761859108];
+function rememberCreators(games) {
+  const insert = db.prepare('INSERT OR IGNORE INTO creators (id, type) VALUES (?, ?)');
+  for (const game of games) {
+    const c = game.creator;
+    if (Number.isSafeInteger(c?.id) && ['User', 'Group'].includes(c.type)) insert.run(c.id, c.type);
+  }
+}
+async function creatorCandidates(keyword, signal) {
+  let creators = db.prepare('SELECT * FROM creators ORDER BY id, type').all();
+  if (!creators.length) {
+    rememberCreators(await details(SEED_UNIVERSES, signal));
+    creators = db.prepare('SELECT * FROM creators ORDER BY id, type').all();
+  }
+  if (!creators.length) throw new Error('No public creators available for fallback');
+  const offset = db.prepare("SELECT value FROM settings WHERE name = 'creator_offset'").get()?.value || 0;
+  db.prepare("INSERT OR REPLACE INTO settings (name, value) VALUES ('creator_offset', ?)").run((offset + 3) % creators.length);
+  const ids = new Set();
+  for (let i = 0; i < Math.min(3, creators.length); i++) {
+    const creator = creators[(offset + i) % creators.length];
+    const url = creator.type === 'Group'
+      ? `https://games.roblox.com/v2/groups/${creator.id}/gamesV2`
+      : `https://games.roblox.com/v2/users/${creator.id}/games`;
+    const data = await getJson(url, { accessFilter: 'Public', limit: 50, sortOrder: 'Desc' }, signal);
+    for (const game of data.data || []) if (Number.isSafeInteger(game.id)) ids.add(game.id);
+  }
+  return [...ids];
+}
 async function details(ids, signal) {
   if (!ids.length) return [];
   const data = await getJson('https://games.roblox.com/v1/games', { universeIds: ids.join(',') }, signal);
@@ -120,11 +170,22 @@ async function thumbnails(ids, signal) {
   } catch (error) { if (signal?.aborted || error.rateLimited) throw error; console.warn('Thumbnails:', error.message); return {}; }
 }
 async function discover(keyword, signal) {
-  const ids = await search(keyword, signal), games = [];
+  let ids, fallback = false;
+  try { ids = await search(keyword, signal); }
+  catch (error) {
+    if (!error.rateLimited || signal?.aborted) throw error;
+    fallback = true;
+    console.log(`Using public creator listings for "${keyword}".`);
+    ids = await creatorCandidates(keyword, signal);
+  }
+  const games = [];
   const now = Date.now(), cutoff = now - AGE_DAYS * 86400000;
   for (let i = 0; i < ids.length; i += 50) {
-    for (const game of await details(ids.slice(i, i + 50), signal)) {
+    const batch = await details(ids.slice(i, i + 50), signal);
+    rememberCreators(batch);
+    for (const game of batch) {
       const created = Date.parse(game.created);
+      if (fallback && !`${game.name || ''} ${game.description || ''}`.toLowerCase().includes(keyword.toLowerCase())) continue;
       if (created >= cutoff && created <= Date.now() && game.playing >= MIN_CCU && game.playing <= MAX_CCU && game.visits <= MAX_VISITS)
         games.push(game);
     }
@@ -245,6 +306,7 @@ client.on(Events.InteractionCreate, async interaction => {
       if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id))) return await interaction.editReply('Invalid universe ID.');
       const [game] = await details([id]);
       if (!game) return await interaction.editReply('Game not found.');
+      rememberCreators([game]);
       const images = await thumbnails([id]);
       return await interaction.editReply({ embeds: [embed(game, images[id])] });
     }
