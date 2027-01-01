@@ -50,7 +50,7 @@ function buildGameEmbed(game, { image, number } = {}) {
   const owner = creator?.id && ['User', 'Group'].includes(creator.type)
     ? `[${markdownText(creator.name || String(creator.id))}](https://www.roblox.com/${creator.type === 'Group' ? 'communities' : 'users'}/${creator.id}${creator.type === 'User' ? '/profile' : ''})`
     : 'Owner information unavailable';
-  const socials = socialLinks(game.description);
+  const socials = socialLinks(game.description).filter(link => !link.startsWith('[Discord]'));
   const tier = game.score == null ? 'Game lookup'
     : game.playing >= 10 && game.playing <= 200 ? 'Small candidate' : 'Early growth candidate';
   const description = [`**${tier}** · [Play on Roblox](${url})`];
@@ -78,9 +78,20 @@ function buildGameEmbed(game, { image, number } = {}) {
   if (dates) fields.push({ name: 'Dates', value: dates });
   if (about) fields.push({ name: 'Game description', value: markdownText(about) });
   if (game.score != null) fields.push({ name: 'Why this game?', value: rationale(game) });
-  fields.push({ name: 'Social contacts', value:
-    socials.length ? 'Links in game description: ' + socials.join(' · ')
-      : 'No links found in the available description. Check the Roblox page.' });
+  const contacts = game.contacts;
+  const discord = (contacts?.results || []).map(item => {
+    const source = item.source === 'creator profile' ? 'creator profile' : 'game description';
+    if (item.status === 'valid') {
+      const server = item.guild ? ' · ' + markdownText(item.guild.slice(0, 80)) : '';
+      return `[Open Discord invite](https://discord.gg/${item.code}) · Valid${server} (from ${source})`;
+    }
+    if (item.status === 'invalid') return `Invite from ${source} is expired or invalid.`;
+    return `[Discord invite](https://discord.gg/${item.code}) · Could not verify (from ${source})`;
+  });
+  fields.push({ name: 'Discord contact', value: discord.length ? discord.join('\n')
+    : contacts?.incomplete ? 'No invite found in the game description. Creator profile could not be checked.'
+    : contacts ? 'No Discord invite found in the available descriptions.' : 'Discord lookup unavailable.' });
+  if (socials.length) fields.push({ name: 'Other links in game description', value: socials.join(' · ') });
   const result = {
     color: 0x5865f2, title: (number ? number + '. ' : '') + name, url,
     description: description.join('\n'), fields

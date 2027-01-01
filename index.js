@@ -3,6 +3,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { createScout, normalizeRoblox } = require('./scout');
 const { buildGameEmbed } = require('./embed-format');
+const { createContactFinder } = require('./discord-contacts');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
@@ -243,6 +244,7 @@ function embed(game, image, number) {
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const findContacts = createContactFinder({ getJson, fetchInvite: code => client.fetchInvite(code) });
 let publishQueue = Promise.resolve();
 async function publish(guild, games, keyword, signal) {
   const run = async () => {
@@ -274,6 +276,7 @@ async function publish(guild, games, keyword, signal) {
           rootPlaceId: info.rootPlaceId || game.rootPlaceId, updated: info.updated,
           genre_l1: info.genre_l1, genre_l2: info.genre_l2, favoritedCount: info.favoritedCount,
           votes: votes[game.id] };
+        displayGame.contacts = await findContacts(displayGame, signal);
         await channel.send({ embeds: [embed(displayGame, images[game.id], (batch.game_count || 0) + 1)] });
         channels.add(channel.id);
         db.prepare('INSERT OR IGNORE INTO games (game_id, keyword, name, players, visits, image) VALUES (?, ?, ?, ?, ?, ?)')
@@ -367,7 +370,8 @@ client.on(Events.InteractionCreate, async interaction => {
       rememberCreators([game]);
       const images = await thumbnails([id]);
       const votes = await gameVotes([id]);
-      return await interaction.editReply({ embeds: [embed({ ...game, votes: votes[id] }, images[id])] });
+      const contacts = await findContacts(game);
+      return await interaction.editReply({ embeds: [embed({ ...game, votes: votes[id], contacts }, images[id])] });
     }
   } catch (error) {
     console.error('Command error:', error.message);
