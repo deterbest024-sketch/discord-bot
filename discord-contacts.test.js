@@ -1,12 +1,31 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { extractInvites, createContactFinder } = require('./discord-contacts');
+const { extractInvites, parseInvite, createContactFinder } = require('./discord-contacts');
 const { buildGameEmbed } = require('./embed-format');
 
 test('extracts genuine Discord invite hosts and deduplicates codes', () => {
   assert.deepEqual(extractInvites('https://discord.gg/AbC discord.com/invite/AbC https://evil.test/discord.gg/fake discord.gg.evil.test/no'),
     ['AbC']);
   assert.deepEqual(extractInvites('[Join](https://discordapp.com/invite/hello-123)'), ['hello-123']);
+});
+
+test('accepts only Discord invite URLs for scout-provided contacts', () => {
+  assert.equal(parseInvite('https://discord.gg/duwcGCrvU9'), 'duwcGCrvU9');
+  assert.equal(parseInvite('https://discord.com/invite/abc?x=1'), 'abc');
+  assert.equal(parseInvite('https://discord.gg.evil.test/abc'), null);
+  assert.equal(parseInvite('https://evil.test/discord.gg/abc'), null);
+});
+
+test('uses a saved scout-provided invite when Roblox sources are blocked', async () => {
+  const find = createContactFinder({
+    getManualInvite: id => id === 123 ? 'duwcGCrvU9' : null,
+    getJson: async () => { throw new Error('Unauthorized'); },
+    fetchInvite: async () => ({ guild: { name: 'Maze House' } })
+  });
+  const game = { id: 123, creator: { id: 456, type: 'Group' } };
+  const contacts = await find(game);
+  assert.equal(contacts.results[0].source, 'scout-provided invite');
+  assert.match(buildGameEmbed({ ...game, contacts }).fields.find(f => f.name === 'Discord contact').value, /scout-provided invite/);
 });
 
 test('falls back to the creator profile and caches verified invites', async () => {

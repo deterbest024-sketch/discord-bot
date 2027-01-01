@@ -3,7 +3,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { createScout, normalizeRoblox } = require('./scout');
 const { buildGameEmbed } = require('./embed-format');
-const { createContactFinder } = require('./discord-contacts');
+const { createContactFinder, parseInvite } = require('./discord-contacts');
 const { drainRound, BATCH_DELAY_MS } = require('./scout-round');
 const { batchCategory } = require('./batch-category');
 
@@ -20,6 +20,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS batches (batch_no INTEGER PRIMARY KEY, keyword TEXT, channel_id TEXT, game_count INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER);
   CREATE TABLE IF NOT EXISTS creators (id INTEGER, type TEXT, PRIMARY KEY (id, type));
+  CREATE TABLE IF NOT EXISTS game_contacts (game_id INTEGER PRIMARY KEY, invite_code TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS scout_runtime (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, channel_id TEXT NOT NULL);
   INSERT OR IGNORE INTO settings (name, value) VALUES ('next_batch', 1);
 `);
@@ -247,7 +248,8 @@ function embed(game, image, number) {
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
-const findContacts = createContactFinder({ getJson, fetchInvite: code => client.fetchInvite(code) });
+const findContacts = createContactFinder({ getJson, fetchInvite: code => client.fetchInvite(code),
+  getManualInvite: id => db.prepare('SELECT invite_code FROM game_contacts WHERE game_id = ?').get(id)?.invite_code });
 let publishQueue = Promise.resolve();
 async function publish(guild, games, keyword, signal, skipped = new Set()) {
   const run = async () => {
@@ -313,7 +315,8 @@ const commands = [
     .addStringOption(o => o.setName('universe_id').setDescription('Roblox universe ID').setRequired(true)),
   new SlashCommandBuilder().setName('scout-add').setDescription('Track a game you found while scouting')
     .addStringOption(o => o.setName('game').setDescription('Roblox game URL or universe ID').setRequired(true))
-    .addBooleanOption(o => o.setName('ad_observed').setDescription('Did you personally see the Ad label?')),
+    .addBooleanOption(o => o.setName('ad_observed').setDescription('Did you personally see the Ad label?'))
+    .addStringOption(o => o.setName('discord_invite').setDescription('Public Discord invite you verified belongs to this game')),
   new SlashCommandBuilder().setName('about').setDescription('Show discovery settings')
 ].map(c => c.toJSON());
 let automatic = null;
@@ -423,9 +426,18 @@ client.on(Events.InteractionCreate, async interaction => {
         (providerError ? ` RoWatcher unavailable: ${providerError.slice(0, 100)}. Used available fallback data.` : ''));
     }
     if (interaction.commandName === 'scout-add') {
+      const invite = interaction.options.getString('discord_invite');
+      const code = invite ? parseInvite(invite) : null;
+      if (invite && !code) return await interaction.editReply('Enter a valid https://discord.gg/ or https://discord.com/invite/ URL.');
+      if (code) {
+        const resolved = await client.fetchInvite(code);
+        if (!resolved.guild) return await interaction.editReply('This invite does not point to a server.');
+      }
       const game = await scout.addManual(interaction.options.getString('game', true),
         interaction.options.getBoolean('ad_observed') || false);
-      return await interaction.editReply(`Tracking ${game.name}. It will appear in scans if it meets the scouting filters.`);
+      if (code) db.prepare('INSERT OR REPLACE INTO game_contacts (game_id, invite_code) VALUES (?, ?)').run(game.id, code);
+      return await interaction.editReply(`Tracking ${game.name}. It will appear in scans if it meets the scouting filters.` +
+        (code ? ' Discord invite saved for future lookups.' : ''));
     }
     if (interaction.commandName === 'game') {
       const id = interaction.options.getString('universe_id', true);
