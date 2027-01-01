@@ -22,6 +22,8 @@ db.exec(`
 let queue = Promise.resolve(), nextRequest = 0, rateLimitStreak = 0;
 let searchBlockedUntil = 0, searchFailures = 0;
 const SEARCH_PATH = '/search-api/omni-search';
+const CHART_PATH = '/explore-api/v1/get-sorts';
+let chartBlockedUntil = 0, chartCacheUntil = 0, chartIds = [];
 function searchCooldownError() {
   const error = new Error('Roblox search is cooling down');
   error.rateLimited = true;
@@ -39,19 +41,26 @@ function getJson(url, params = {}, signal) {
   const run = async () => {
     const target = new URL(url);
     if (target.pathname === SEARCH_PATH && Date.now() < searchBlockedUntil) throw searchCooldownError();
+    if (target.pathname === CHART_PATH && Date.now() < chartBlockedUntil) throw searchCooldownError();
     for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
     for (let attempt = 0; attempt < 5; attempt++) {
       await sleep(Math.max(0, nextRequest - Date.now()), undefined, { signal });
       try {
         const timeout = AbortSignal.timeout(40000);
         const response = await fetch(target, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+        if (response.status === 429 && target.pathname === CHART_PATH) {
+          chartBlockedUntil = Date.now() + Math.max(900000, retryDelay(response.headers.get('retry-after'), 0));
+          await response.body?.cancel();
+          console.log('Roblox Charts HTTP 429. Paused for at least 15 minutes.');
+          throw searchCooldownError();
+        }
         if (response.status === 429 && target.pathname === SEARCH_PATH) {
           searchFailures++;
           const delay = Math.max(Math.min(3600000, 900000 * 2 ** Math.min(searchFailures - 1, 2)),
             retryDelay(response.headers.get('retry-after'), 0));
           searchBlockedUntil = Date.now() + delay + Math.random() * 1000;
           await response.body?.cancel();
-          console.log(`Roblox search HTTP 429. Paused for ${Math.ceil((searchBlockedUntil - Date.now()) / 1000)}s; using creator listings.`);
+          console.log(`Roblox search HTTP 429. Paused for ${Math.ceil((searchBlockedUntil - Date.now()) / 1000)}s; using Charts.`);
           throw searchCooldownError();
         }
         if (response.status === 429 || response.status >= 500) {
@@ -156,6 +165,19 @@ async function creatorCandidates(keyword, signal) {
   }
   return [...ids];
 }
+async function chartCandidates(signal) {
+  if (Date.now() < chartCacheUntil) return chartIds;
+  const data = await getJson('https://apis.roblox.com/explore-api/v1/get-sorts',
+    { sessionId: require('node:crypto').randomUUID(), device: 'computer' }, signal);
+  const ids = new Set();
+  for (const sort of data.sorts || []) {
+    if (!['up-and-coming', 'top-trending'].includes(sort.sortId)) continue;
+    for (const game of sort.games || []) if (Number.isSafeInteger(game.universeId)) ids.add(game.universeId);
+  }
+  chartIds = [...ids];
+  chartCacheUntil = Date.now() + 600000;
+  return chartIds;
+}
 async function details(ids, signal) {
   if (!ids.length) return [];
   const data = await getJson('https://games.roblox.com/v1/games', { universeIds: ids.join(',') }, signal);
@@ -170,13 +192,20 @@ async function thumbnails(ids, signal) {
   } catch (error) { if (signal?.aborted || error.rateLimited) throw error; console.warn('Thumbnails:', error.message); return {}; }
 }
 async function discover(keyword, signal) {
-  let ids, fallback = false;
+  let ids, fallback = false, batchKeyword = keyword;
   try { ids = await search(keyword, signal); }
   catch (error) {
     if (!error.rateLimited || signal?.aborted) throw error;
     fallback = true;
-    console.log(`Using public creator listings for "${keyword}".`);
-    ids = await creatorCandidates(keyword, signal);
+    try {
+      ids = await chartCandidates(signal);
+      batchKeyword = 'trending';
+      console.log('Using Roblox Charts Up-and-Coming and Top Trending.');
+    } catch (chartError) {
+      if (!chartError.rateLimited || signal?.aborted) throw chartError;
+      console.log(`Using public creator listings for "${keyword}".`);
+      ids = await creatorCandidates(keyword, signal);
+    }
   }
   const games = [];
   const now = Date.now(), cutoff = now - AGE_DAYS * 86400000;
@@ -185,13 +214,13 @@ async function discover(keyword, signal) {
     rememberCreators(batch);
     for (const game of batch) {
       const created = Date.parse(game.created);
-      if (fallback && !`${game.name || ''} ${game.description || ''}`.toLowerCase().includes(keyword.toLowerCase())) continue;
+      if (fallback && batchKeyword !== 'trending' && !`${game.name || ''} ${game.description || ''}`.toLowerCase().includes(keyword.toLowerCase())) continue;
       if (created >= cutoff && created <= Date.now() && game.playing >= MIN_CCU && game.playing <= MAX_CCU && game.visits <= MAX_VISITS)
         games.push(game);
     }
   }
   games.sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
-  return games;
+  return { games, batchKeyword };
 }
 function embed(game, image) {
   const result = new EmbedBuilder().setColor(0x5865f2).setTitle((game.name || 'Roblox Game').slice(0, 256))
@@ -254,9 +283,13 @@ async function automaticSearch(guild, channel, controller) {
   while (!signal.aborted) {
     const keyword = WORDS[index++ % WORDS.length];
     try {
-      const games = await discover(keyword, signal);
-      const added = await publish(guild, games, keyword, signal);
-      await channel.send(`🔍 ${keyword} complete. Matches: ${games.length}, new: ${added}.`);
+      const { games, batchKeyword } = await discover(keyword, signal);
+      const added = await publish(guild, games, batchKeyword, signal);
+      await channel.send(`🔍 ${batchKeyword} complete. Matches: ${games.length}, new: ${added}.`);
+      if (batchKeyword === 'trending') {
+        await sleep(600000, undefined, { signal });
+        continue;
+      }
     } catch (error) {
       if (signal.aborted) break;
       console.error('Automatic search:', error.message);
@@ -297,9 +330,9 @@ client.on(Events.InteractionCreate, async interaction => {
     }
     await interaction.deferReply();
     if (interaction.commandName === 'scan') {
-      const games = await discover('obby');
-      const added = await publish(interaction.guild, games, 'obby');
-      return await interaction.editReply(`Scan complete. Matches: ${games.length}, new: ${added}.`);
+      const { games, batchKeyword } = await discover('obby');
+      const added = await publish(interaction.guild, games, batchKeyword);
+      return await interaction.editReply(`Scan complete (${batchKeyword}). Matches: ${games.length}, new: ${added}.`);
     }
     if (interaction.commandName === 'game') {
       const id = interaction.options.getString('universe_id', true);
