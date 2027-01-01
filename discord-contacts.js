@@ -9,7 +9,7 @@ function extractInvites(text) {
 }
 
 function createContactFinder({ getJson, fetchInvite, now = Date.now }) {
-  const profiles = new Map(), invites = new Map();
+  const profiles = new Map(), invites = new Map(), socialLists = new Map();
   function cached(map, key) {
     const item = map.get(key);
     if (!item || item.until <= now()) { map.delete(key); return undefined; }
@@ -48,6 +48,19 @@ function createContactFinder({ getJson, fetchInvite, now = Date.now }) {
       return save(invites, code, { status: invalid ? 'invalid' : 'unverified' }, invalid ? 30 * 60000 : 60000);
     }
   }
+  async function socialDescriptions(url, signal) {
+    const hit = cached(socialLists, url);
+    if (hit !== undefined) return hit;
+    try {
+      const response = await getJson(url, {}, signal);
+      const links = Array.isArray(response) ? response : response?.data || [];
+      const text = links.filter(link => typeof link?.url === 'string').map(link => link.url).join('\n');
+      return save(socialLists, url, text, 60 * 60000);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return save(socialLists, url, null, 10 * 60000);
+    }
+  }
   return async function findContacts(game, signal) {
     const results = [];
     const seen = new Set();
@@ -61,10 +74,21 @@ function createContactFinder({ getJson, fetchInvite, now = Date.now }) {
     }
     await inspect(game.description, 'game description');
     let incomplete = false;
+    if (!results.some(item => item.status === 'valid') && Number.isSafeInteger(game.id) && game.id > 0) {
+      const links = await socialDescriptions(`https://games.roblox.com/v1/games/${game.id}/social-links/list`, signal);
+      if (links === null) incomplete = true;
+      else await inspect(links, 'game social links');
+    }
     if (!results.some(item => item.status === 'valid')) {
       const profile = await profileDescription(game.creator, signal);
       if (profile) await inspect(profile.description, 'creator profile');
       else incomplete = true;
+    }
+    if (!results.some(item => item.status === 'valid') && game.creator?.type === 'Group' &&
+        Number.isSafeInteger(game.creator.id) && game.creator.id > 0) {
+      const links = await socialDescriptions(`https://groups.roblox.com/v1/groups/${game.creator.id}/social-links`, signal);
+      if (links === null) incomplete = true;
+      else await inspect(links, 'group social links');
     }
     const valid = results.filter(item => item.status === 'valid');
     return { results: (valid.length ? valid : results).slice(0, 2), incomplete };

@@ -12,7 +12,10 @@ test('extracts genuine Discord invite hosts and deduplicates codes', () => {
 test('falls back to the creator profile and caches verified invites', async () => {
   let profileCalls = 0, inviteCalls = 0;
   const find = createContactFinder({
-    getJson: async url => { profileCalls++; assert.match(url, /groups.roblox.com/); return { description: 'discord.gg/good' }; },
+    getJson: async url => {
+      if (url.includes('/social-links')) return { data: [] };
+      profileCalls++; assert.match(url, /groups.roblox.com/); return { description: 'discord.gg/good' };
+    },
     fetchInvite: async code => {
       inviteCalls++;
       if (code === 'bad') throw Object.assign(new Error('Unknown Invite'), { code: 10006 });
@@ -27,6 +30,25 @@ test('falls back to the creator profile and caches verified invites', async () =
   assert.equal(inviteCalls, 2);
   const e = buildGameEmbed({ ...game, contacts: result });
   assert.match(e.fields.find(f => f.name === 'Discord contact').value, /discord.gg\/good/);
+});
+
+test('checks game and group social links and labels their source', async () => {
+  const calls = [];
+  const find = createContactFinder({
+    getJson: async url => {
+      calls.push(url);
+      if (url.includes('/games/')) return { data: [{ url: 'https://youtube.com/example' }] };
+      if (url.endsWith('/social-links')) return { data: [{ url: 'https://discord.gg/studio' }] };
+      return { description: '' };
+    },
+    fetchInvite: async () => ({ guild: { name: 'Studio' } })
+  });
+  const game = { id: 123, creator: { id: 456, type: 'Group' } };
+  const contacts = await find(game);
+  assert.equal(contacts.results[0].source, 'group social links');
+  assert.match(buildGameEmbed({ ...game, contacts }).fields.find(f => f.name === 'Discord contact').value, /group social links/);
+  await find(game);
+  assert.equal(calls.length, 3);
 });
 
 test('distinguishes verification failures from invalid invites and missing profiles', async () => {

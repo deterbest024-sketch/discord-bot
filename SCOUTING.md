@@ -36,4 +36,9 @@ quality, sponsorship and prior scout contact before submitting. The bot does
 not play games or submit them to another bot. The SQLite database must remain
 on persistent storage to retain history and deduplication.
 
+Discord contact lookup checks the game description, public game social links,
+creator description and public group social links when available. It checks
+whether an invite resolves to a Discord server. Confirm the server belongs to
+the creator before contacting anyone. Roblox may restrict some social links.
+
 Run `node --test scout.test.js` to check the screening logic.

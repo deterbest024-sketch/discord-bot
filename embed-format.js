@@ -80,7 +80,8 @@ function buildGameEmbed(game, { image, number } = {}) {
   if (game.score != null) fields.push({ name: 'Why this game?', value: rationale(game) });
   const contacts = game.contacts;
   const discord = (contacts?.results || []).map(item => {
-    const source = item.source === 'creator profile' ? 'creator profile' : 'game description';
+    const source = ['creator profile', 'game social links', 'group social links'].includes(item.source)
+      ? item.source : 'game description';
     if (item.status === 'valid') {
       const server = item.guild ? ' · ' + markdownText(item.guild.slice(0, 80)) : '';
       return `[Open Discord invite](https://discord.gg/${item.code}) · Valid${server} (from ${source})`;
@@ -89,8 +90,8 @@ function buildGameEmbed(game, { image, number } = {}) {
     return `[Discord invite](https://discord.gg/${item.code}) · Could not verify (from ${source})`;
   });
   fields.push({ name: 'Discord contact', value: discord.length ? discord.join('\n')
-    : contacts?.incomplete ? 'No invite found in the game description. Creator profile could not be checked.'
-    : contacts ? 'No Discord invite found in the available descriptions.' : 'Discord lookup unavailable.' });
+    : contacts?.incomplete ? 'No invite found in available sources. Some Roblox contact sources could not be checked.'
+    : contacts ? 'No Discord invite found in the available public sources.' : 'Discord lookup unavailable.' });
   if (socials.length) fields.push({ name: 'Other links in game description', value: socials.join(' · ') });
   const result = {
     color: 0x5865f2, title: (number ? number + '. ' : '') + name, url,
