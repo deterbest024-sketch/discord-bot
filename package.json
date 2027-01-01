@@ -1,0 +1,10 @@
+{
+  "name": "roblox-batch-discovery",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=24" },
+  "dependencies": { "discord.js": "^14.19.3" }
+}
