@@ -2,6 +2,7 @@ const { Client, GatewayIntentBits, EmbedBuilder, SlashCommandBuilder, Events, Pe
 const { DatabaseSync } = require('node:sqlite');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { createScout, normalizeRoblox } = require('./scout');
+const { buildGameEmbed } = require('./embed-format');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
@@ -207,10 +208,11 @@ async function details(ids, signal) {
 async function thumbnails(ids, signal) {
   if (!ids.length) return {};
   try {
-    const data = await getJson('https://thumbnails.roblox.com/v1/games',
-      { universeIds: ids.join(','), size: '512x512', format: 'Png', isCircular: 'false' }, signal);
-    return Object.fromEntries((data.data || []).filter(x => x.imageUrl).map(x => [x.targetId, x.imageUrl]));
-  } catch (error) { if (signal?.aborted || error.rateLimited) throw error; console.warn('Thumbnails:', error.message); return {}; }
+    const data = await getJson('https://thumbnails.roblox.com/v1/games/multiget/thumbnails',
+      { universeIds: ids.join(','), countPerUniverse: '1', defaults: 'true', size: '768x432', format: 'Png', isCircular: 'false' }, signal);
+    return Object.fromEntries((data.data || []).filter(x => x.thumbnails?.some(t => t.imageUrl))
+      .map(x => [x.universeId, x.thumbnails.find(t => t.imageUrl).imageUrl]));
+  } catch (error) { if (signal?.aborted) throw error; console.warn('Thumbnails:', error.message); return {}; }
 }
 const scout = createScout({ db, getJson, details, ageDays: AGE_DAYS });
 async function discover(keyword, signal) {
@@ -229,31 +231,8 @@ async function discover(keyword, signal) {
   }
   return { ...result, batchKeyword: 'scouting' };
 }
-function embed(game, image) {
-  const result = new EmbedBuilder().setColor(0x5865f2).setTitle((game.name || 'Roblox Game').slice(0, 256))
-    .setURL(`https://www.roblox.com/games/${game.rootPlaceId || game.id}`)
-    .addFields({ name: 'Players', value: (game.playing || 0).toLocaleString('en-US'), inline: true },
-      { name: 'Visits', value: (game.visits || 0).toLocaleString('en-US'), inline: true });
-  if (Number.isFinite(Date.parse(game.created)))
-    result.addFields({ name: 'Created', value: new Date(game.created).toISOString().slice(0, 10), inline: true });
-  if (game.score != null) {
-    const growth = [];
-    if (game.delta24 != null) growth.push('24h ' + (game.delta24 >= 0 ? '+' : '') + game.delta24);
-    if (game.delta72 != null) growth.push('2–4d ' + (game.delta72 >= 0 ? '+' : '') + game.delta72);
-    result.addFields(
-      { name: 'Scout score', value: game.score + '/100', inline: true },
-      { name: 'Age', value: game.ageDays + ' days', inline: true },
-      { name: 'Growth', value: growth.join(' · ') || 'Not enough history', inline: false },
-      { name: 'Sponsorship', value: game.adAt ? 'Scout observed Ad <t:' + Math.floor(game.adAt / 1000) + ':R>' : 'Unverified', inline: true },
-      { name: 'Data', value: game.source === 'RoWatcher'
-        ? '[RoWatcher](https://rowatcher.com/games/' + game.id + ') · <t:' + Math.floor(game.observedAt / 1000) + ':R>'
-        : 'Roblox · <t:' + Math.floor(game.observedAt / 1000) + ':R>', inline: true },
-      { name: 'Review', value: 'Playtest quality, originality and gameplay before submitting.' }
-    );
-  }
-  const thumbnail = image || game.iconUrl;
-  if (typeof thumbnail === 'string' && thumbnail.startsWith('https://')) result.setThumbnail(thumbnail);
-  return result;
+function embed(game, image, number) {
+  return new EmbedBuilder(buildGameEmbed(game, { image, number }));
 }
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -265,8 +244,11 @@ async function publish(guild, games, keyword, signal) {
     const fresh = games.filter(g => !db.prepare('SELECT 1 FROM games WHERE game_id = ?').get(g.id)).slice(0, 5);
     for (let i = 0; i < fresh.length; i += 50) {
       const group = fresh.slice(i, i + 50);
-      const missing = group.filter(g => !g.iconUrl).map(g => g.id);
-      const images = missing.length ? await thumbnails(missing, signal) : {};
+      const ids = group.map(g => g.id);
+      let metadata = {};
+      try { metadata = Object.fromEntries((await details(ids, signal)).map(g => [g.id, g])); }
+      catch (error) { if (signal?.aborted) throw error; console.warn('Game metadata:', error.message); }
+      const images = await thumbnails(ids, signal);
       for (const game of group) {
         if (signal?.aborted) throw new Error('Stopped');
         let batch = db.prepare('SELECT * FROM batches WHERE keyword = ? AND game_count < ? ORDER BY batch_no DESC LIMIT 1').get(keyword, BATCH_SIZE);
@@ -279,7 +261,10 @@ async function publish(guild, games, keyword, signal) {
           else db.prepare('INSERT INTO batches (batch_no, keyword, channel_id, game_count) VALUES (?, ?, ?, 0)').run(number, keyword, channel.id);
           batch = { batch_no: number };
         }
-        await channel.send({ embeds: [embed(game, images[game.id])] });
+        const info = metadata[game.id] || {};
+        const displayGame = { ...game, creator: info.creator, description: info.description || game.description,
+          rootPlaceId: info.rootPlaceId || game.rootPlaceId };
+        await channel.send({ embeds: [embed(displayGame, images[game.id], (batch.game_count || 0) + 1)] });
         channels.add(channel.id);
         db.prepare('INSERT OR IGNORE INTO games (game_id, keyword, name, players, visits, image) VALUES (?, ?, ?, ?, ?, ?)')
           .run(game.id, keyword, game.name || '', game.playing || 0, game.visits || 0, images[game.id] || null);
