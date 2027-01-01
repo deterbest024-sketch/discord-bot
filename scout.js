@@ -76,10 +76,8 @@ function createScout({ db, getJson, details, ageDays = 60 }) {
   async function watcherCandidates(signal) {
     if (getSetting('rowatcher_blocked_until') > Date.now()) throw new Error('RoWatcher cooldown active');
     const all = [];
-    // Alternate two pages and one page per scan to stay within the daily budget.
-    const scan = getSetting('rowatcher_scan_count');
-    const pageCount = scan % 2 === 0 ? 2 : 1;
-    setSetting('rowatcher_scan_count', scan + 1);
+    // One page per scan leaves room in the daily budget for manual scans.
+    const pageCount = 1;
     let cursor = getSetting('rowatcher_page_cursor') % PAGES.length;
     for (let i = 0; i < pageCount; i++) {
       const page = PAGES[cursor];

@@ -25,7 +25,7 @@ test('normalizes provider timestamps and metrics', () => {
   assert.equal(g.delta24, 15);
 });
 
-test('tracks manually observed ads and preserves partial provider results', async () => {
+test('tracks manually observed ads when the provider becomes unavailable', async () => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER)');
   let calls = 0;
@@ -39,16 +39,18 @@ test('tracks manually observed ads and preserves partial provider results', asyn
     details: async () => [{ ...base, created: base.created }]
   });
   await scout.addManual('123', true);
+  const first = await scout.discover();
+  assert.equal(first.games[0].source, 'RoWatcher');
   const result = await scout.discover();
   assert.equal(result.providerError, 'rate limited');
   assert.equal(result.games.length, 1);
   assert.ok(result.games[0].adAt);
-  assert.equal(result.games[0].source, 'RoWatcher');
+  assert.equal(result.games[0].source, 'Roblox');
   assert.equal(db.prepare('SELECT count(*) AS n FROM scout_budget').get().n, 1);
   db.close();
 });
 
-test('rotates provider pages across ten-minute scans', async () => {
+test('rotates one provider page per seven-minute scan', async () => {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER)');
   const pages = [];
@@ -57,7 +59,7 @@ test('rotates provider pages across ten-minute scans', async () => {
     return { data: [] };
   }, details: async () => [] });
   for (let i = 0; i < 4; i++) await scout.discover();
-  assert.deepEqual(pages, [10, 30, 40, 50, 10, 30]);
-  assert.equal(db.prepare('SELECT count FROM scout_budget').get().count, 6);
+  assert.deepEqual(pages, [10, 30, 40, 50]);
+  assert.equal(db.prepare('SELECT count FROM scout_budget').get().count, 4);
   db.close();
 });
