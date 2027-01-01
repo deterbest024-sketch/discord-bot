@@ -11,7 +11,7 @@ test('publishes multiple batches and skips attempted games', async () => {
       return { attempted, added: attempted.filter(id => id !== 2).length };
     },
     onBatch: () => { batches++; },
-    wait: async ms => { assert.equal(ms, 120000); waits++; }
+    wait: async ms => { assert.equal(ms, 60000); waits++; }
   });
   assert.deepEqual(result, { posted: 11, attempted: 12 });
   assert.equal(batches, 3);

@@ -4,7 +4,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { createScout, normalizeRoblox } = require('./scout');
 const { buildGameEmbed } = require('./embed-format');
 const { createContactFinder } = require('./discord-contacts');
-const { drainRound } = require('./scout-round');
+const { drainRound, BATCH_DELAY_MS } = require('./scout-round');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
@@ -336,7 +336,7 @@ async function automaticSearch(guild, channel, controller) {
           if (added) await channel.send(`🔍 Scouting batch. New candidates: ${added}. Games: ${channels.map(id => `<#${id}>`).join(', ')}`)
             .catch(error => console.warn('Scouting report:', error.message));
           scoutPhase = 'Waiting between batches';
-          nextActionAt = Date.now() + 120000;
+          nextActionAt = Date.now() + BATCH_DELAY_MS;
         }
       });
       lastRound = { at: Date.now(), posted: result.posted };

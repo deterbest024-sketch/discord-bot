@@ -1,6 +1,7 @@
 const { setTimeout: sleep } = require('node:timers/promises');
+const BATCH_DELAY_MS = 60000;
 
-async function drainRound({ publishBatch, signal, onBatch = () => {}, wait = sleep, maxBatches = 4, delayMs = 120000 }) {
+async function drainRound({ publishBatch, signal, onBatch = () => {}, wait = sleep, maxBatches = 4, delayMs = BATCH_DELAY_MS }) {
   const attempted = new Set();
   let posted = 0;
   for (let batch = 0; batch < maxBatches && !signal?.aborted; batch++) {
@@ -13,4 +14,4 @@ async function drainRound({ publishBatch, signal, onBatch = () => {}, wait = sle
   }
   return { posted, attempted: attempted.size };
 }
-module.exports = { drainRound };
+module.exports = { drainRound, BATCH_DELAY_MS };
