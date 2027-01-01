@@ -63,6 +63,12 @@ function getJson(url, params = {}, signal) {
           console.log(`Roblox search HTTP 429. Paused for ${Math.ceil((searchBlockedUntil - Date.now()) / 1000)}s; using Charts.`);
           throw searchCooldownError();
         }
+        if (response.status === 400 && target.pathname === SEARCH_PATH) {
+          searchBlockedUntil = Date.now() + 900000;
+          await response.body?.cancel();
+          console.log('Roblox search HTTP 400. Pausing search for 15 minutes; using Charts.');
+          throw searchCooldownError();
+        }
         if (response.status === 429 || response.status >= 500) {
           if (response.status === 429) rateLimitStreak++;
           const minimum = response.status === 429
@@ -121,8 +127,14 @@ async function search(keyword, signal) {
   const universes = new Set(), places = new Set(), sessionId = require('node:crypto').randomUUID();
   let token = '';
   for (let page = 0; page < MAX_PAGES && universes.size < MAX_IDS; page++) {
-    const data = await getJson('https://apis.roblox.com/search-api/omni-search',
-      { searchQuery: keyword, sessionId, pageToken: token, pageType: 'Game' }, signal);
+    let data;
+    try {
+      data = await getJson('https://apis.roblox.com/search-api/omni-search',
+        { searchQuery: keyword, sessionId, pageToken: token, pageType: 'Game' }, signal);
+    } catch (error) {
+      if (page > 0 && !signal?.aborted && (universes.size || places.size)) break;
+      throw error;
+    }
     collectIds(data, universes, places);
     if (!data.nextPageToken || data.nextPageToken === token) break;
     token = data.nextPageToken;
