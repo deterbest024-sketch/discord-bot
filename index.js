@@ -214,6 +214,13 @@ async function thumbnails(ids, signal) {
       .map(x => [x.universeId, x.thumbnails.find(t => t.imageUrl).imageUrl]));
   } catch (error) { if (signal?.aborted) throw error; console.warn('Thumbnails:', error.message); return {}; }
 }
+async function gameVotes(ids, signal) {
+  if (!ids.length) return {};
+  try {
+    const result = await getJson('https://games.roblox.com/v1/games/votes', { universeIds: ids.join(',') }, signal);
+    return Object.fromEntries((result.data || []).map(v => [v.id, v]));
+  } catch (error) { if (signal?.aborted) throw error; console.warn('Game votes:', error.message); return {}; }
+}
 const scout = createScout({ db, getJson, details, ageDays: AGE_DAYS });
 async function discover(keyword, signal) {
   const result = await scout.discover(signal);
@@ -249,6 +256,7 @@ async function publish(guild, games, keyword, signal) {
       try { metadata = Object.fromEntries((await details(ids, signal)).map(g => [g.id, g])); }
       catch (error) { if (signal?.aborted) throw error; console.warn('Game metadata:', error.message); }
       const images = await thumbnails(ids, signal);
+      const votes = await gameVotes(ids, signal);
       for (const game of group) {
         if (signal?.aborted) throw new Error('Stopped');
         let batch = db.prepare('SELECT * FROM batches WHERE keyword = ? AND game_count < ? ORDER BY batch_no DESC LIMIT 1').get(keyword, BATCH_SIZE);
@@ -263,7 +271,9 @@ async function publish(guild, games, keyword, signal) {
         }
         const info = metadata[game.id] || {};
         const displayGame = { ...game, creator: info.creator, description: info.description || game.description,
-          rootPlaceId: info.rootPlaceId || game.rootPlaceId };
+          rootPlaceId: info.rootPlaceId || game.rootPlaceId, updated: info.updated,
+          genre_l1: info.genre_l1, genre_l2: info.genre_l2, favoritedCount: info.favoritedCount,
+          votes: votes[game.id] };
         await channel.send({ embeds: [embed(displayGame, images[game.id], (batch.game_count || 0) + 1)] });
         channels.add(channel.id);
         db.prepare('INSERT OR IGNORE INTO games (game_id, keyword, name, players, visits, image) VALUES (?, ?, ?, ?, ?, ?)')
@@ -356,7 +366,8 @@ client.on(Events.InteractionCreate, async interaction => {
       if (!game) return await interaction.editReply('Game not found.');
       rememberCreators([game]);
       const images = await thumbnails([id]);
-      return await interaction.editReply({ embeds: [embed(game, images[id])] });
+      const votes = await gameVotes([id]);
+      return await interaction.editReply({ embeds: [embed({ ...game, votes: votes[id] }, images[id])] });
     }
   } catch (error) {
     console.error('Command error:', error.message);

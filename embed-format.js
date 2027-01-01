@@ -19,6 +19,30 @@ function socialLinks(description) {
   return [...links].map(([label, url]) => `[${label}](${url})`);
 }
 
+function shortDescription(value) {
+  return String(value || '').replace(/https?:\/\/\S+/gi, '').replace(/<[@#][^>]*>/g, '')
+    .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
+}
+function dateLabel(value) {
+  const date = new Date(value);
+  return value && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : null;
+}
+function rationale(game) {
+  const reasons = [];
+  if (game.delta24 > 0) {
+    const previous = game.playing - game.delta24;
+    const pct = previous > 0 ? ` (+${Math.round(game.delta24 / previous * 100)}%)` : '';
+    reasons.push(`Players rose by ${game.delta24.toLocaleString('en-US')} in 24h${pct}.`);
+  } else if (game.delta72 > 0) {
+    reasons.push(`Local samples show ${game.delta72.toLocaleString('en-US')} more players over 2–4 days.`);
+  }
+  if (game.visits != null && game.visits <= 200000)
+    reasons.push(`Still under 200K visits.`);
+  if (game.ageDays != null && game.ageDays <= 30)
+    reasons.push(`Created ${game.ageDays} days ago.`);
+  return reasons.join(' ') || 'Review the game and its recent player history manually.';
+}
+
 function buildGameEmbed(game, { image, number } = {}) {
   const url = `https://www.roblox.com/games/${game.rootPlaceId || game.id}`;
   const name = (game.name || 'Roblox Game').slice(0, 240);
@@ -27,22 +51,39 @@ function buildGameEmbed(game, { image, number } = {}) {
     ? `[${markdownText(creator.name || String(creator.id))}](https://www.roblox.com/${creator.type === 'Group' ? 'communities' : 'users'}/${creator.id}${creator.type === 'User' ? '/profile' : ''})`
     : 'Owner information unavailable';
   const socials = socialLinks(game.description);
-  const description = [
-    `**Status:** ${game.score != null ? 'Matches filters' : 'Game lookup'}`,
-    `**Players:** ${(game.playing || 0).toLocaleString('en-US')}`,
-    `**Visits:** ${(game.visits || 0).toLocaleString('en-US')}`,
-    '', `[Play on Roblox](${url})`
-  ];
+  const tier = game.score == null ? 'Game lookup'
+    : game.playing >= 10 && game.playing <= 200 ? 'Small candidate' : 'Early growth candidate';
+  const description = [`**${tier}** · [Play on Roblox](${url})`];
   if (game.source === 'RoWatcher') {
     const time = Number.isFinite(game.observedAt) ? ' · <t:' + Math.floor(game.observedAt / 1000) + ':R>' : '';
     description.push(`[Data: RoWatcher](https://rowatcher.com/games/${game.id})` + time);
   }
+  const votes = game.votes;
+  const voteTotal = votes && Number.isFinite(votes.upVotes) && Number.isFinite(votes.downVotes)
+    ? votes.upVotes + votes.downVotes : null;
+  const likes = voteTotal ? `${Math.round(votes.upVotes / voteTotal * 100)}% · ${votes.upVotes.toLocaleString('en-US')} / ${voteTotal.toLocaleString('en-US')}` : 'Unavailable';
+  const genre = [game.genre_l1, game.genre_l2].filter(x => x && x !== 'All').join(' / ') ||
+    (game.genre && game.genre !== 'All' ? game.genre : 'Unspecified');
+  const dates = [dateLabel(game.created) && 'Created ' + dateLabel(game.created),
+    dateLabel(game.updated) && 'Updated ' + dateLabel(game.updated)].filter(Boolean).join(' · ');
+  const about = shortDescription(game.description);
+  const fields = [
+    { name: 'Players · CCU', value: (game.playing || 0).toLocaleString('en-US'), inline: true },
+    { name: 'Visits', value: (game.visits || 0).toLocaleString('en-US'), inline: true },
+    { name: 'Like ratio', value: likes, inline: true },
+    { name: 'Creator', value: owner, inline: true },
+    { name: 'Genre', value: markdownText(genre), inline: true },
+    { name: 'Favorites', value: Number.isFinite(game.favoritedCount) ? game.favoritedCount.toLocaleString('en-US') : 'Unavailable', inline: true }
+  ];
+  if (dates) fields.push({ name: 'Dates', value: dates });
+  if (about) fields.push({ name: 'Game description', value: markdownText(about) });
+  if (game.score != null) fields.push({ name: 'Why this game?', value: rationale(game) });
+  fields.push({ name: 'Social contacts', value:
+    socials.length ? 'Links in game description: ' + socials.join(' · ')
+      : 'No links found in the available description. Check the Roblox page.' });
   const result = {
     color: 0x5865f2, title: (number ? number + '. ' : '') + name, url,
-    description: description.join('\n'),
-    fields: [{ name: 'Owner / Social contacts', value: owner + '\n' +
-      (socials.length ? 'Links in game description: ' + socials.join(' · ')
-        : 'No social links found in the available game description. Check the Roblox page for additional links.') }]
+    description: description.join('\n'), fields
   };
   const picture = image || game.iconUrl;
   if (typeof picture === 'string' && picture.startsWith('https://')) result.image = { url: picture };
