@@ -5,9 +5,9 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
 const AGE_DAYS = Math.max(1, Number(process.env.MAX_GAME_AGE_DAYS) || 180);
-const INTERVAL = Math.max(1500, (Number(process.env.REQUEST_INTERVAL) || 2) * 1000);
+const INTERVAL = Math.max(3000, (Number(process.env.REQUEST_INTERVAL) || 5) * 1000);
 const MIN_CCU = 20, MAX_CCU = 2000, MAX_VISITS = 1000000;
-const BATCH_SIZE = 10, MAX_IDS = 1000, MAX_PAGES = 150;
+const BATCH_SIZE = 10, MAX_IDS = 300, MAX_PAGES = 30;
 const WORDS = ['obby', 'simulator', 'tycoon', 'roleplay', 'horror', 'survival', 'adventure', 'building', 'pet', 'racing'];
 const db = new DatabaseSync('roblox_discovery.db');
 db.exec(`
@@ -18,7 +18,7 @@ db.exec(`
 `);
 
 // One queue for all Roblox requests, including manual and automatic scans.
-let queue = Promise.resolve(), nextRequest = 0;
+let queue = Promise.resolve(), nextRequest = 0, rateLimitStreak = 0;
 function retryDelay(value, fallback) {
   if (!value) return fallback;
   const seconds = Number(value);
@@ -36,11 +36,20 @@ function getJson(url, params = {}, signal) {
         const timeout = AbortSignal.timeout(40000);
         const response = await fetch(target, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
         if (response.status === 429 || response.status >= 500) {
-          const delay = retryDelay(response.headers.get('retry-after'), (response.status === 429 ? 60000 : 3000) * 2 ** attempt);
+          if (response.status === 429) rateLimitStreak++;
+          const minimum = response.status === 429
+            ? Math.min(900000, 60000 * 2 ** Math.min(rateLimitStreak - 1, 4))
+            : 3000 * 2 ** attempt;
+          const delay = Math.max(minimum, retryDelay(response.headers.get('retry-after'), minimum));
           nextRequest = Date.now() + Math.max(INTERVAL, delay) + Math.random() * 1000;
           await response.body?.cancel();
-          console.log('Roblox cooldown:', Math.ceil((nextRequest - Date.now()) / 1000), 'seconds');
-          if (attempt === 4) throw new Error(`Roblox HTTP ${response.status}`);
+          console.log(`Roblox HTTP ${response.status} at ${target.hostname}${target.pathname}. Cooldown: ${Math.ceil((nextRequest - Date.now()) / 1000)}s`);
+          if (attempt >= 2) {
+            const error = new Error(`Roblox HTTP ${response.status}; cooldown active`);
+            error.permanent = true;
+            error.rateLimited = response.status === 429;
+            throw error;
+          }
           continue;
         }
         if (!response.ok) {
@@ -49,7 +58,9 @@ function getJson(url, params = {}, signal) {
           error.permanent = true;
           throw error;
         }
-        return await response.json();
+        const data = await response.json();
+        rateLimitStreak = 0;
+        return data;
       } catch (error) {
         if (signal?.aborted || error.permanent || attempt === 4) throw error;
         nextRequest = Math.max(nextRequest, Date.now() + 3000 * 2 ** attempt);
@@ -91,7 +102,7 @@ async function search(keyword, signal) {
     try {
       const data = await getJson(`https://apis.roblox.com/universes/v1/places/${place}/universe`, {}, signal);
       if (data.universeId) universes.add(Number(data.universeId));
-    } catch (error) { if (signal?.aborted) throw error; console.warn('Place lookup:', error.message); }
+    } catch (error) { if (signal?.aborted || error.rateLimited) throw error; console.warn('Place lookup:', error.message); }
   }
   return [...universes].slice(0, MAX_IDS);
 }
@@ -106,7 +117,7 @@ async function thumbnails(ids, signal) {
     const data = await getJson('https://thumbnails.roblox.com/v1/games',
       { universeIds: ids.join(','), size: '512x512', format: 'Png', isCircular: 'false' }, signal);
     return Object.fromEntries((data.data || []).filter(x => x.imageUrl).map(x => [x.targetId, x.imageUrl]));
-  } catch (error) { if (signal?.aborted) throw error; console.warn('Thumbnails:', error.message); return {}; }
+  } catch (error) { if (signal?.aborted || error.rateLimited) throw error; console.warn('Thumbnails:', error.message); return {}; }
 }
 async function discover(keyword, signal) {
   const ids = await search(keyword, signal), games = [];
