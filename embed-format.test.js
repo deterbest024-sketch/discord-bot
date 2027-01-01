@@ -1,6 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildGameEmbed, socialLinks } = require('./embed-format');
+const { buildGameEmbed, socialLinks, buildScoutingReport, buildScoutStatus } = require('./embed-format');
+
+test('formats scouting reports with channel counts and distinct statuses', () => {
+  const report = buildScoutingReport({ added: 3, channelCounts: [{ id: '123', count: 2 }, { id: '456', count: 1 }] });
+  assert.match(report.description, /3.*candidates/);
+  assert.equal(report.fields[0].value, '• <#123> · **2** games\n• <#456> · **1** game');
+  assert.notEqual(buildScoutStatus('started').color, buildScoutStatus('stopped').color);
+  assert.match(buildScoutStatus('stopped').description, /\/start/);
+});
 
 test('formats a numbered game with a large image and owner link', () => {
   const e = buildGameEmbed({ id: 12, rootPlaceId: 34, name: 'Example', score: 80,

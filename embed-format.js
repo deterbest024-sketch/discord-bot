@@ -101,4 +101,32 @@ function buildGameEmbed(game, { image, number } = {}) {
   if (typeof picture === 'string' && picture.startsWith('https://')) result.image = { url: picture };
   return result;
 }
-module.exports = { buildGameEmbed, socialLinks };
+function buildScoutingReport({ added, channelCounts = [] }) {
+  const destinations = channelCounts.map(({ id, count }) =>
+    `• <#${id}> · **${count}** ${count === 1 ? 'game' : 'games'}`);
+  return {
+    color: 0x5865f2,
+    title: '🔍 Scouting update',
+    description: `Published **${added}** new ${added === 1 ? 'candidate' : 'candidates'}.`,
+    fields: destinations.length ? [{ name: 'Batch channels', value: destinations.join('\n') }] : [],
+    footer: { text: 'Roblox scouting · Review candidates before contacting creators' },
+    timestamp: new Date().toISOString()
+  };
+}
+
+function buildScoutStatus(state) {
+  const statuses = {
+    started: { color: 0x2ecc71, title: '✅ Automatic scouting started',
+      description: 'New searches will run every **7 minutes**. Candidates will be posted in their batch channels.' },
+    stopped: { color: 0xe74c3c, title: '🛑 Automatic scouting stopped',
+      description: 'Automatic searches are paused. Use `/start` to resume scouting.' },
+    running: { color: 0x3498db, title: '🔵 Automatic scouting is running',
+      description: 'The scout is already active. Use `/status` to see its current phase.' },
+    idle: { color: 0x95a5a6, title: '⏸️ Automatic scouting is stopped',
+      description: 'Use `/start` to begin automatic scouting.' }
+  };
+  if (!statuses[state]) throw new Error('Unknown scout status');
+  return { ...statuses[state], footer: { text: 'Roblox scouting' }, timestamp: new Date().toISOString() };
+}
+
+module.exports = { buildGameEmbed, socialLinks, buildScoutingReport, buildScoutStatus };

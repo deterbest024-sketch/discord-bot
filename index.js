@@ -2,7 +2,7 @@ const { Client, GatewayIntentBits, EmbedBuilder, SlashCommandBuilder, Events, Pe
 const { DatabaseSync } = require('node:sqlite');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { createScout, normalizeRoblox } = require('./scout');
-const { buildGameEmbed } = require('./embed-format');
+const { buildGameEmbed, buildScoutingReport, buildScoutStatus } = require('./embed-format');
 const { createContactFinder } = require('./discord-contacts');
 const { drainRound, BATCH_DELAY_MS } = require('./scout-round');
 const { batchCategory } = require('./batch-category');
@@ -253,6 +253,7 @@ async function publish(guild, games, keyword, signal, skipped = new Set()) {
   const run = async () => {
     let added = 0;
     const channels = new Set();
+    const channelCounts = new Map();
     const fresh = games.filter(g => !skipped.has(g.id) && !db.prepare('SELECT 1 FROM games WHERE game_id = ?').get(g.id)).slice(0, 5);
     for (let i = 0; i < fresh.length; i += 50) {
       const group = fresh.slice(i, i + 50);
@@ -285,6 +286,7 @@ async function publish(guild, games, keyword, signal, skipped = new Set()) {
         displayGame.contacts = await findContacts(displayGame, signal);
         await channel.send({ embeds: [embed(displayGame, images[game.id], (batch.game_count || 0) + 1)] });
         channels.add(channel.id);
+        channelCounts.set(channel.id, (channelCounts.get(channel.id) || 0) + 1);
         db.prepare('INSERT OR IGNORE INTO games (game_id, keyword, name, players, visits, image) VALUES (?, ?, ?, ?, ?, ?)')
           .run(game.id, keyword, game.name || '', game.playing || 0, game.visits || 0, images[game.id] || null);
         db.prepare('UPDATE batches SET game_count = game_count + 1 WHERE batch_no = ?').run(batch.batch_no);
@@ -297,7 +299,8 @@ async function publish(guild, games, keyword, signal, skipped = new Set()) {
         await sleep(500, undefined, { signal });
       }
     }
-    return { added, channels: [...channels], attempted: fresh.map(g => g.id) };
+    return { added, channels: [...channels], channelCounts: [...channelCounts].map(([id, count]) => ({ id, count })),
+      attempted: fresh.map(g => g.id) };
   };
   const result = publishQueue.then(run);
   publishQueue = result.catch(() => {});
@@ -335,8 +338,8 @@ async function automaticSearch(guild, channel, controller) {
           nextActionAt = null;
           return publish(guild, games, batchKeyword, signal, skipped);
         },
-        onBatch: async ({ added, channels }) => {
-          if (added) await channel.send(`🔍 Scouting batch. New candidates: ${added}. Games: ${channels.map(id => `<#${id}>`).join(', ')}`)
+        onBatch: async ({ added, channelCounts }) => {
+          if (added) await channel.send({ embeds: [buildScoutingReport({ added, channelCounts })], allowedMentions: { parse: [] } })
             .catch(error => console.warn('Scouting report:', error.message));
           scoutPhase = 'Waiting between batches';
           nextActionAt = Date.now() + BATCH_DELAY_MS;
@@ -403,16 +406,16 @@ client.on(Events.InteractionCreate, async interaction => {
     if (['start', 'stop', 'scan', 'scout-add'].includes(interaction.commandName) && !interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels))
       return await interaction.reply({ content: 'Manage Channels permission is required.', ephemeral: true });
     if (interaction.commandName === 'start') {
-      if (automatic) return await interaction.reply('Automatic discovery is already running.');
+      if (automatic) return await interaction.reply({ embeds: [buildScoutStatus('running')] });
       saveAutomatic(true, interaction.channelId);
       startAutomatic(interaction.guild, interaction.channel);
-      return await interaction.reply('✅ Automatic discovery started.');
+      return await interaction.reply({ embeds: [buildScoutStatus('started')] });
     }
     if (interaction.commandName === 'stop') {
-      if (!automatic) return await interaction.reply('Automatic discovery is not running.');
+      if (!automatic) return await interaction.reply({ embeds: [buildScoutStatus('idle')] });
       saveAutomatic(false, interaction.channelId);
       automatic.abort();
-      return await interaction.reply('🛑 Automatic discovery stopped.');
+      return await interaction.reply({ embeds: [buildScoutStatus('stopped')] });
     }
     await interaction.deferReply();
     if (interaction.commandName === 'scan') {
