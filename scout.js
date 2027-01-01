@@ -2,6 +2,7 @@
 const DAY = 86400000;
 const PAGES = [10, 30, 40, 50];
 const DAILY_LIMIT = 250;
+const MIN_CCU = 20, MAX_CCU = 2000, MIN_VISITS = 20000, MAX_VISITS = 1000000;
 
 function number(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -34,15 +35,12 @@ function normalizeRoblox(g) {
 function scoreCandidate(g, { now = Date.now(), ageDays = 60, adAt = 0, delta72 = null } = {}) {
   const age = (now - timestamp(g.created)) / DAY;
   if (!Number.isSafeInteger(g.id) || g.id <= 0 || !Number.isFinite(age) || age < 0 || age > ageDays ||
-      g.playing === null || g.visits === null || g.playing < 0 || g.visits < 0) return null;
-  // Broad guardrails keep established hits out of the scouting feed.
-  if (g.playing > 5000 || g.visits > 2000000) return null;
+      !Number.isFinite(g.playing) || !Number.isFinite(g.visits)) return null;
+  if (g.playing < MIN_CCU || g.playing > MAX_CCU || g.visits < MIN_VISITS || g.visits > MAX_VISITS) return null;
   const ad = adAt > 0 && now - adAt >= 0 && now - adAt <= 2 * DAY;
   const growing24 = g.delta24 != null && g.delta24 > 0;
   const growing72 = delta72 != null && delta72 > 0;
   if (!ad && !growing24 && !growing72) return null;
-  const rapidGrowth = (growing24 && (g.delta24 >= 100 || (g.percent24 || 0) >= 20)) || (delta72 != null && delta72 >= 50);
-  if (g.playing > 200 && !ad && !rapidGrowth) return null;
   let score = age <= 14 ? 30 : age <= 30 ? 23 : age <= 60 ? 16 : 8;
   score += g.playing >= 10 && g.playing <= 200 ? 25 : g.playing <= 2000 && g.playing >= 10 ? 12 : 2;
   score += g.visits <= 200000 ? 20 : g.visits <= 1000000 ? 9 : 2;

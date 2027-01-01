@@ -22,8 +22,9 @@ permission to create channels, send messages and embed links.
 
 ## How candidates are selected
 
-The bot prefers games created within 60 days, 10–200 concurrent players and
-under 200,000 visits. It can include larger games with strong growth. The age
+The bot looks for games created within 60 days, with 20–2,000 concurrent players
+and 20,000–1,000,000 visits, inclusive. Smaller games within that range receive
+a score preference. Candidates need recent growth or an observed ad. The age
 limit can be changed with `MAX_GAME_AGE_DAYS`. Creation time is a proxy for
 release date and can differ from the actual launch.
 

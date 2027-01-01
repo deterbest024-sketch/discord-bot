@@ -11,10 +11,17 @@ test('screens for young, small and growing games', () => {
   assert.ok(scoreCandidate(base, { now }));
   assert.equal(scoreCandidate({ ...base, created: new Date(now - 90 * DAY).toISOString() }, { now }), null);
   assert.equal(scoreCandidate({ ...base, delta24: 0 }, { now }), null);
-  assert.equal(scoreCandidate({ ...base, playing: 900, delta24: 1 }, { now }), null);
+  assert.ok(scoreCandidate({ ...base, playing: 900, delta24: 1 }, { now }));
   assert.ok(scoreCandidate({ ...base, playing: 900, delta24: 150 }, { now }));
   assert.ok(scoreCandidate({ ...base, delta24: 0 }, { now, adAt: now }));
   assert.equal(scoreCandidate({ ...base, visits: 3000000 }, { now }), null);
+});
+
+test('includes both ends of the CCU and visits ranges', () => {
+  for (const [playing, visits] of [[20, 20000], [2000, 1000000], [100, 100000], [1500, 800000]])
+    assert.ok(scoreCandidate({ ...base, playing, visits }, { now }));
+  for (const [playing, visits] of [[19, 20000], [2001, 20000], [20, 19999], [20, 1000001]])
+    assert.equal(scoreCandidate({ ...base, playing, visits }, { now }), null);
 });
 
 test('normalizes provider timestamps and metrics', () => {
