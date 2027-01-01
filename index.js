@@ -4,6 +4,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { createScout, normalizeRoblox } = require('./scout');
 const { buildGameEmbed } = require('./embed-format');
 const { createContactFinder } = require('./discord-contacts');
+const { drainRound } = require('./scout-round');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
@@ -18,6 +19,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS batches (batch_no INTEGER PRIMARY KEY, keyword TEXT, channel_id TEXT, game_count INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER);
   CREATE TABLE IF NOT EXISTS creators (id INTEGER, type TEXT, PRIMARY KEY (id, type));
+  CREATE TABLE IF NOT EXISTS scout_runtime (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, channel_id TEXT NOT NULL);
   INSERT OR IGNORE INTO settings (name, value) VALUES ('next_batch', 1);
 `);
 
@@ -246,11 +248,11 @@ function embed(game, image, number) {
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 const findContacts = createContactFinder({ getJson, fetchInvite: code => client.fetchInvite(code) });
 let publishQueue = Promise.resolve();
-async function publish(guild, games, keyword, signal) {
+async function publish(guild, games, keyword, signal, skipped = new Set()) {
   const run = async () => {
     let added = 0;
     const channels = new Set();
-    const fresh = games.filter(g => !db.prepare('SELECT 1 FROM games WHERE game_id = ?').get(g.id)).slice(0, 5);
+    const fresh = games.filter(g => !skipped.has(g.id) && !db.prepare('SELECT 1 FROM games WHERE game_id = ?').get(g.id)).slice(0, 5);
     for (let i = 0; i < fresh.length; i += 50) {
       const group = fresh.slice(i, i + 50);
       const ids = group.map(g => g.id);
@@ -261,6 +263,7 @@ async function publish(guild, games, keyword, signal) {
       const votes = await gameVotes(ids, signal);
       for (const game of group) {
         if (signal?.aborted) throw new Error('Stopped');
+        try {
         let batch = db.prepare('SELECT * FROM batches WHERE keyword = ? AND game_count < ? ORDER BY batch_no DESC LIMIT 1').get(keyword, BATCH_SIZE);
         let channel = batch && await guild.channels.fetch(batch.channel_id).catch(() => null);
         if (!channel) {
@@ -283,10 +286,15 @@ async function publish(guild, games, keyword, signal) {
           .run(game.id, keyword, game.name || '', game.playing || 0, game.visits || 0, images[game.id] || null);
         db.prepare('UPDATE batches SET game_count = game_count + 1 WHERE batch_no = ?').run(batch.batch_no);
         added++;
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          console.error('Could not publish game', game.id, error.message);
+          continue;
+        }
         await sleep(500, undefined, { signal });
       }
     }
-    return { added, channels: [...channels] };
+    return { added, channels: [...channels], attempted: fresh.map(g => g.id) };
   };
   const result = publishQueue.then(run);
   publishQueue = result.catch(() => {});
@@ -297,6 +305,7 @@ const commands = [
   new SlashCommandBuilder().setName('scan').setDescription('Find and publish promising new games'),
   new SlashCommandBuilder().setName('start').setDescription('Start automatic scouting'),
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic discovery'),
+  new SlashCommandBuilder().setName('status').setDescription('Show automatic scouting status'),
   new SlashCommandBuilder().setName('game').setDescription('Look up a game by universe ID')
     .addStringOption(o => o.setName('universe_id').setDescription('Roblox universe ID').setRequired(true)),
   new SlashCommandBuilder().setName('scout-add').setDescription('Track a game you found while scouting')
@@ -305,19 +314,59 @@ const commands = [
   new SlashCommandBuilder().setName('about').setDescription('Show discovery settings')
 ].map(c => c.toJSON());
 let automatic = null;
+let scoutPhase = 'Stopped', nextActionAt = null, lastRound = null;
 async function automaticSearch(guild, channel, controller) {
   const { signal } = controller;
   while (!signal.aborted) {
+    const started = Date.now();
+    scoutPhase = 'Searching';
+    nextActionAt = null;
+    console.log('Scouting round started.');
     try {
       const { games, batchKeyword } = await discover('scouting', signal);
-      const { added, channels } = await publish(guild, games, batchKeyword, signal);
-      if (added) await channel.send(`🔍 Scouting complete. New candidates: ${added}. Games: ${channels.map(id => `<#${id}>`).join(', ')}`);
+      scoutPhase = 'Publishing candidates';
+      const result = await drainRound({
+        signal,
+        publishBatch: skipped => {
+          scoutPhase = 'Publishing candidates';
+          nextActionAt = null;
+          return publish(guild, games, batchKeyword, signal, skipped);
+        },
+        onBatch: async ({ added, channels }) => {
+          if (added) await channel.send(`🔍 Scouting batch. New candidates: ${added}. Games: ${channels.map(id => `<#${id}>`).join(', ')}`)
+            .catch(error => console.warn('Scouting report:', error.message));
+          scoutPhase = 'Waiting between batches';
+          nextActionAt = Date.now() + 120000;
+        }
+      });
+      lastRound = { at: Date.now(), posted: result.posted };
+      console.log(`Scouting round complete. Matches: ${games.length}, posted: ${result.posted}.`);
     } catch (error) {
       if (signal.aborted) break;
       console.error('Automatic search:', error.message);
     }
-    try { await sleep(1800000, undefined, { signal }); } catch { break; }
+    scoutPhase = 'Waiting for next search';
+    nextActionAt = Math.max(started + 1800000, Date.now() + 60000);
+    try { await sleep(nextActionAt - Date.now(), undefined, { signal }); } catch { break; }
   }
+}
+function startAutomatic(guild, channel) {
+  if (automatic) return false;
+  const controller = new AbortController();
+  automatic = controller;
+  automaticSearch(guild, channel, controller)
+    .catch(error => console.error('Scouting stopped:', error.message))
+    .finally(() => {
+      if (automatic === controller) {
+        automatic = null;
+        scoutPhase = 'Stopped';
+        nextActionAt = null;
+      }
+    });
+  return true;
+}
+function saveAutomatic(enabled, channelId) {
+  db.prepare('INSERT OR REPLACE INTO scout_runtime (id, enabled, channel_id) VALUES (1, ?, ?)').run(enabled ? 1 : 0, channelId);
 }
 client.once(Events.ClientReady, async ready => {
   console.log('Logged in as', ready.user.tag);
@@ -326,6 +375,16 @@ client.once(Events.ClientReady, async ready => {
     await guild.commands.set(commands);
     console.log('Slash commands synced to', GUILD_ID);
   } catch (error) { console.error('Command sync failed. Check GUILD_ID and bot invite:', error.message); }
+  const saved = db.prepare('SELECT enabled, channel_id FROM scout_runtime WHERE id = 1').get();
+  if (saved?.enabled) {
+    try {
+      const guild = await client.guilds.fetch(GUILD_ID);
+      const channel = await guild.channels.fetch(saved.channel_id);
+      if (!channel || typeof channel.send !== 'function') throw new Error('Report channel is unavailable');
+      startAutomatic(guild, channel);
+      console.log('Automatic scouting resumed.');
+    } catch (error) { console.error('Could not resume scouting:', error.message); }
+  }
 });
 client.on(Events.InteractionCreate, async interaction => {
   if (!interaction.isChatInputCommand()) return;
@@ -333,19 +392,22 @@ client.on(Events.InteractionCreate, async interaction => {
     if (interaction.guildId !== GUILD_ID) return await interaction.reply({ content: 'Use this command in the configured server.', ephemeral: true });
     if (interaction.commandName === 'about')
       return await interaction.reply(`Scouting • age ≤ ${AGE_DAYS} days • prefers 10–200 CCU and ≤200k visits • scans every 30 minutes. Use /scout-add to track a game and mark an observed Ad. Sponsorship and quality need human review.`);
+    if (interaction.commandName === 'status') {
+      const next = nextActionAt ? ` · Next action <t:${Math.floor(nextActionAt / 1000)}:R>` : '';
+      const last = lastRound ? ` · Last round: ${lastRound.posted} posted <t:${Math.floor(lastRound.at / 1000)}:R>` : '';
+      return await interaction.reply({ content: `Scouting: ${scoutPhase}${next}${last}`, ephemeral: true });
+    }
     if (['start', 'stop', 'scan', 'scout-add'].includes(interaction.commandName) && !interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels))
       return await interaction.reply({ content: 'Manage Channels permission is required.', ephemeral: true });
     if (interaction.commandName === 'start') {
       if (automatic) return await interaction.reply('Automatic discovery is already running.');
-      const controller = new AbortController();
-      automatic = controller;
-      automaticSearch(interaction.guild, interaction.channel, controller)
-        .catch(error => console.error(error.message))
-        .finally(() => { if (automatic === controller) automatic = null; });
+      saveAutomatic(true, interaction.channelId);
+      startAutomatic(interaction.guild, interaction.channel);
       return await interaction.reply('✅ Automatic discovery started.');
     }
     if (interaction.commandName === 'stop') {
       if (!automatic) return await interaction.reply('Automatic discovery is not running.');
+      saveAutomatic(false, interaction.channelId);
       automatic.abort();
       return await interaction.reply('🛑 Automatic discovery stopped.');
     }
