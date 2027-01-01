@@ -8,12 +8,7 @@ function extractInvites(text) {
   return [...codes];
 }
 
-function parseInvite(value) {
-  const match = String(value || '').trim().match(/^https:\/\/(?:discord\.gg|discord(?:app)?\.com\/invite)\/([a-z0-9_-]{2,100})\/?(?:\?[^#\s]*)?$/i);
-  return match?.[1] || null;
-}
-
-function createContactFinder({ getJson, fetchInvite, getManualInvite = () => null, now = Date.now }) {
+function createContactFinder({ getJson, fetchInvite, now = Date.now }) {
   const profiles = new Map(), invites = new Map(), socialLists = new Map();
   function cached(map, key) {
     const item = map.get(key);
@@ -77,8 +72,6 @@ function createContactFinder({ getJson, fetchInvite, getManualInvite = () => nul
         results.push({ code, source, ...await check(code) });
       }
     }
-    const manual = getManualInvite(game.id);
-    if (manual) await inspect('https://discord.gg/' + manual, 'scout-provided invite');
     await inspect(game.description, 'game description');
     let incomplete = false;
     if (!results.some(item => item.status === 'valid') && Number.isSafeInteger(game.id) && game.id > 0) {
@@ -101,4 +94,4 @@ function createContactFinder({ getJson, fetchInvite, getManualInvite = () => nul
     return { results: (valid.length ? valid : results).slice(0, 2), incomplete };
   };
 }
-module.exports = { extractInvites, parseInvite, createContactFinder };
+module.exports = { extractInvites, createContactFinder };

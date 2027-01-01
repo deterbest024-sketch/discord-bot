@@ -15,8 +15,6 @@ if it differs from the default. Keep the token out of the repository.
   Unrecognized topics use `other`. Existing channels remain unchanged.
 - `/scout-add game:<Roblox URL or universe ID> ad_observed:true` tracks a game
   you personally saw marked **Ad**. Omit the flag if you did not see an ad.
-  Optionally provide `discord_invite` with a public invite you verified belongs
-  to the game. It is saved for future game lookups and candidate embeds.
 - `/game` looks up a universe ID. `/about` shows the current settings.
 
 Scanning and tracking require Manage Channels permission. The bot also needs
@@ -47,7 +45,5 @@ Discord contact lookup checks the game description, public game social links,
 creator description and public group social links when available. It checks
 whether an invite resolves to a Discord server. Confirm the server belongs to
 the creator before contacting anyone. Roblox may restrict some social links.
-An invite provided by a scout can be saved with `/scout-add` when access to
-Roblox social links is restricted.
 
 Run `node --test scout.test.js` to check the screening logic.
