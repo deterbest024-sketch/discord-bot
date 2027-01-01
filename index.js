@@ -5,6 +5,7 @@ const { createScout, normalizeRoblox } = require('./scout');
 const { buildGameEmbed } = require('./embed-format');
 const { createContactFinder } = require('./discord-contacts');
 const { drainRound, BATCH_DELAY_MS } = require('./scout-round');
+const { batchCategory } = require('./batch-category');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
@@ -265,17 +266,19 @@ async function publish(guild, games, keyword, signal, skipped = new Set()) {
       for (const game of group) {
         if (signal?.aborted) throw new Error('Stopped');
         try {
-        let batch = db.prepare('SELECT * FROM batches WHERE keyword = ? AND game_count < ? ORDER BY batch_no DESC LIMIT 1').get(keyword, BATCH_SIZE);
+        const info = metadata[game.id] || {};
+        const category = batchCategory({ ...game, genre_l1: info.genre_l1, genre_l2: info.genre_l2 });
+        let batch = db.prepare('SELECT * FROM batches WHERE keyword = ? AND game_count < ? ORDER BY batch_no DESC LIMIT 1').get(category.key, BATCH_SIZE);
         let channel = batch && await guild.channels.fetch(batch.channel_id).catch(() => null);
         if (!channel) {
           const number = batch ? batch.batch_no : db.prepare("SELECT value FROM settings WHERE name = 'next_batch'").get().value;
           if (!batch) db.prepare("UPDATE settings SET value = ? WHERE name = 'next_batch'").run(number + 1);
-          channel = await guild.channels.create({ name: `${keyword}-batch-${number}`, topic: `Roblox games | ${keyword} | Batch ${number}` });
+          channel = await guild.channels.create({ name: `${category.topic}-batch-${number}-${category.potential}`,
+            topic: `Roblox games | ${category.topic} | Batch ${number} | ${category.potential} potential` });
           if (batch) db.prepare('UPDATE batches SET channel_id = ? WHERE batch_no = ?').run(channel.id, number);
-          else db.prepare('INSERT INTO batches (batch_no, keyword, channel_id, game_count) VALUES (?, ?, ?, 0)').run(number, keyword, channel.id);
+          else db.prepare('INSERT INTO batches (batch_no, keyword, channel_id, game_count) VALUES (?, ?, ?, 0)').run(number, category.key, channel.id);
           batch = { batch_no: number };
         }
-        const info = metadata[game.id] || {};
         const displayGame = { ...game, creator: info.creator, description: info.description || game.description,
           rootPlaceId: info.rootPlaceId || game.rootPlaceId, updated: info.updated,
           genre_l1: info.genre_l1, genre_l2: info.genre_l2, favoritedCount: info.favoritedCount,

@@ -9,6 +9,10 @@ if it differs from the default. Keep the token out of the repository.
 - `/scan` searches now and posts up to five previously unposted candidates.
 - `/start` scans every 7 minutes. `/stop` stops it. Candidate batches are
   spaced by one minute.
+- New channels use `<topic>-batch-<number>-<potential>`, such as
+  `simulator-batch-12-high`. Games are grouped by detected topic and score.
+  High means score 85 or above, medium 70–84, and low below 70.
+  Unrecognized topics use `other`. Existing channels remain unchanged.
 - `/scout-add game:<Roblox URL or universe ID> ad_observed:true` tracks a game
   you personally saw marked **Ad**. Omit the flag if you did not see an ad.
 - `/game` looks up a universe ID. `/about` shows the current settings.
