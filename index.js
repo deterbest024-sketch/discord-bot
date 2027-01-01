@@ -261,6 +261,7 @@ let publishQueue = Promise.resolve();
 async function publish(guild, games, keyword, signal) {
   const run = async () => {
     let added = 0;
+    const channels = new Set();
     const fresh = games.filter(g => !db.prepare('SELECT 1 FROM games WHERE game_id = ?').get(g.id)).slice(0, 5);
     for (let i = 0; i < fresh.length; i += 50) {
       const group = fresh.slice(i, i + 50);
@@ -279,6 +280,7 @@ async function publish(guild, games, keyword, signal) {
           batch = { batch_no: number };
         }
         await channel.send({ embeds: [embed(game, images[game.id])] });
+        channels.add(channel.id);
         db.prepare('INSERT OR IGNORE INTO games (game_id, keyword, name, players, visits, image) VALUES (?, ?, ?, ?, ?, ?)')
           .run(game.id, keyword, game.name || '', game.playing || 0, game.visits || 0, images[game.id] || null);
         db.prepare('UPDATE batches SET game_count = game_count + 1 WHERE batch_no = ?').run(batch.batch_no);
@@ -286,7 +288,7 @@ async function publish(guild, games, keyword, signal) {
         await sleep(500, undefined, { signal });
       }
     }
-    return added;
+    return { added, channels: [...channels] };
   };
   const result = publishQueue.then(run);
   publishQueue = result.catch(() => {});
@@ -310,8 +312,8 @@ async function automaticSearch(guild, channel, controller) {
   while (!signal.aborted) {
     try {
       const { games, batchKeyword } = await discover('scouting', signal);
-      const added = await publish(guild, games, batchKeyword, signal);
-      if (added) await channel.send(`🔍 Scouting complete. New candidates: ${added}.`);
+      const { added, channels } = await publish(guild, games, batchKeyword, signal);
+      if (added) await channel.send(`🔍 Scouting complete. New candidates: ${added}. Games: ${channels.map(id => `<#${id}>`).join(', ')}`);
     } catch (error) {
       if (signal.aborted) break;
       console.error('Automatic search:', error.message);
@@ -352,8 +354,9 @@ client.on(Events.InteractionCreate, async interaction => {
     await interaction.deferReply();
     if (interaction.commandName === 'scan') {
       const { games, batchKeyword, examined, providerError } = await discover('scouting');
-      const added = await publish(interaction.guild, games, batchKeyword);
+      const { added, channels } = await publish(interaction.guild, games, batchKeyword);
       return await interaction.editReply(`Scan complete. Examined: ${examined}, matches: ${games.length}, new: ${added}.` +
+        (channels.length ? ` Games: ${channels.map(id => `<#${id}>`).join(', ')}.` : '') +
         (providerError ? ` RoWatcher unavailable: ${providerError.slice(0, 100)}. Used available fallback data.` : ''));
     }
     if (interaction.commandName === 'scout-add') {
