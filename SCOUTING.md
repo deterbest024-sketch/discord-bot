@@ -1,0 +1,36 @@
+# Roblox scouting bot
+
+Use Node.js 24 or newer. Install with `npm install` and run `npm start`.
+Set `DISCORD_TOKEN` in the hosting environment. Set `GUILD_ID` to your server ID
+if it differs from the default. Keep the token out of the repository.
+
+## Discord commands
+
+- `/scan` searches now and posts up to five previously unposted candidates.
+- `/start` scans every 30 minutes. `/stop` stops it.
+- `/scout-add game:<Roblox URL or universe ID> ad_observed:true` tracks a game
+  you personally saw marked **Ad**. Omit the flag if you did not see an ad.
+- `/game` looks up a universe ID. `/about` shows the current settings.
+
+Scanning and tracking require Manage Channels permission. The bot also needs
+permission to create channels, send messages and embed links.
+
+## How candidates are selected
+
+The bot prefers games created within 60 days, 10–200 concurrent players and
+under 200,000 visits. It can include larger games with strong growth. The age
+limit can be changed with `MAX_GAME_AGE_DAYS`. Creation time is a proxy for
+release date and can differ from the actual launch.
+
+Growth data comes from [RoWatcher](https://rowatcher.com/) and locally stored
+samples. The bot respects a daily request budget and pauses the provider after
+rate limits. It can use Roblox Charts and tracked games when available.
+Sponsorship is marked unverified unless a scout explicitly records seeing the
+ad. An observed ad flag expires after 48 hours.
+
+Scores are screening estimates. Playtest candidates and check originality,
+quality, sponsorship and prior scout contact before submitting. The bot does
+not play games or submit them to another bot. The SQLite database must remain
+on persistent storage to retain history and deduplication.
+
+Run `node --test scout.test.js` to check the screening logic.

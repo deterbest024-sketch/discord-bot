@@ -1,10 +1,11 @@
 const { Client, GatewayIntentBits, EmbedBuilder, SlashCommandBuilder, Events, PermissionFlagsBits } = require('discord.js');
 const { DatabaseSync } = require('node:sqlite');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { createScout, normalizeRoblox } = require('./scout');
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID || '1551941364181237842';
-const AGE_DAYS = Math.max(1, Number(process.env.MAX_GAME_AGE_DAYS) || 180);
+const AGE_DAYS = Math.max(1, Number(process.env.MAX_GAME_AGE_DAYS) || 60);
 const INTERVAL = Math.max(3000, (Number(process.env.REQUEST_INTERVAL) || 5) * 1000);
 const MIN_CCU = 20, MAX_CCU = 2000, MAX_VISITS = 1000000;
 const BATCH_SIZE = 10, MAX_IDS = 300, MAX_PAGES = 30;
@@ -48,6 +49,14 @@ function getJson(url, params = {}, signal) {
       try {
         const timeout = AbortSignal.timeout(40000);
         const response = await fetch(target, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+        if (target.hostname === 'rowatcher.com' && [403, 429].includes(response.status)) {
+          const error = new Error('RoWatcher HTTP ' + response.status);
+          error.status = response.status;
+          error.permanent = true;
+          error.retryAfterMs = retryDelay(response.headers.get('retry-after'), 0);
+          await response.body?.cancel();
+          throw error;
+        }
         if (response.status === 429 && target.pathname === CHART_PATH) {
           chartBlockedUntil = Date.now() + Math.max(900000, retryDelay(response.headers.get('retry-after'), 0));
           await response.body?.cancel();
@@ -203,36 +212,22 @@ async function thumbnails(ids, signal) {
     return Object.fromEntries((data.data || []).filter(x => x.imageUrl).map(x => [x.targetId, x.imageUrl]));
   } catch (error) { if (signal?.aborted || error.rateLimited) throw error; console.warn('Thumbnails:', error.message); return {}; }
 }
+const scout = createScout({ db, getJson, details, ageDays: AGE_DAYS });
 async function discover(keyword, signal) {
-  let ids, fallback = false, batchKeyword = keyword;
-  try { ids = await search(keyword, signal); }
-  catch (error) {
-    if (!error.rateLimited || signal?.aborted) throw error;
-    fallback = true;
+  const result = await scout.discover(signal);
+  if (result.providerError) console.warn(result.providerError);
+  if (!result.games.length && result.providerError && !signal?.aborted) {
     try {
-      ids = await chartCandidates(signal);
-      batchKeyword = 'trending';
-      console.log('Using Roblox Charts Up-and-Coming and Top Trending.');
-    } catch (chartError) {
-      if (!chartError.rateLimited || signal?.aborted) throw chartError;
-      console.log(`Using public creator listings for "${keyword}".`);
-      ids = await creatorCandidates(keyword, signal);
+      const ids = await chartCandidates(signal), candidates = [];
+      for (let i = 0; i < ids.length; i += 50)
+        candidates.push(...(await details(ids.slice(i, i + 50), signal)).map(normalizeRoblox));
+      result.games = scout.rank(candidates);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      console.warn('Charts fallback:', error.message);
     }
   }
-  const games = [];
-  const now = Date.now(), cutoff = now - AGE_DAYS * 86400000;
-  for (let i = 0; i < ids.length; i += 50) {
-    const batch = await details(ids.slice(i, i + 50), signal);
-    rememberCreators(batch);
-    for (const game of batch) {
-      const created = Date.parse(game.created);
-      if (fallback && batchKeyword !== 'trending' && !`${game.name || ''} ${game.description || ''}`.toLowerCase().includes(keyword.toLowerCase())) continue;
-      if (created >= cutoff && created <= Date.now() && game.playing >= MIN_CCU && game.playing <= MAX_CCU && game.visits <= MAX_VISITS)
-        games.push(game);
-    }
-  }
-  games.sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
-  return { games, batchKeyword };
+  return { ...result, batchKeyword: 'scouting' };
 }
 function embed(game, image) {
   const result = new EmbedBuilder().setColor(0x5865f2).setTitle((game.name || 'Roblox Game').slice(0, 256))
@@ -241,7 +236,23 @@ function embed(game, image) {
       { name: 'Visits', value: (game.visits || 0).toLocaleString('en-US'), inline: true });
   if (Number.isFinite(Date.parse(game.created)))
     result.addFields({ name: 'Created', value: new Date(game.created).toISOString().slice(0, 10), inline: true });
-  if (image) result.setThumbnail(image);
+  if (game.score != null) {
+    const growth = [];
+    if (game.delta24 != null) growth.push('24h ' + (game.delta24 >= 0 ? '+' : '') + game.delta24);
+    if (game.delta72 != null) growth.push('2–4d ' + (game.delta72 >= 0 ? '+' : '') + game.delta72);
+    result.addFields(
+      { name: 'Scout score', value: game.score + '/100', inline: true },
+      { name: 'Age', value: game.ageDays + ' days', inline: true },
+      { name: 'Growth', value: growth.join(' · ') || 'Not enough history', inline: false },
+      { name: 'Sponsorship', value: game.adAt ? 'Scout observed Ad <t:' + Math.floor(game.adAt / 1000) + ':R>' : 'Unverified', inline: true },
+      { name: 'Data', value: game.source === 'RoWatcher'
+        ? '[RoWatcher](https://rowatcher.com/games/' + game.id + ') · <t:' + Math.floor(game.observedAt / 1000) + ':R>'
+        : 'Roblox · <t:' + Math.floor(game.observedAt / 1000) + ':R>', inline: true },
+      { name: 'Review', value: 'Playtest quality, originality and gameplay before submitting.' }
+    );
+  }
+  const thumbnail = image || game.iconUrl;
+  if (typeof thumbnail === 'string' && thumbnail.startsWith('https://')) result.setThumbnail(thumbnail);
   return result;
 }
 
@@ -250,9 +261,11 @@ let publishQueue = Promise.resolve();
 async function publish(guild, games, keyword, signal) {
   const run = async () => {
     let added = 0;
-    const fresh = games.filter(g => !db.prepare('SELECT 1 FROM games WHERE game_id = ?').get(g.id));
+    const fresh = games.filter(g => !db.prepare('SELECT 1 FROM games WHERE game_id = ?').get(g.id)).slice(0, 5);
     for (let i = 0; i < fresh.length; i += 50) {
-      const group = fresh.slice(i, i + 50), images = await thumbnails(group.map(g => g.id), signal);
+      const group = fresh.slice(i, i + 50);
+      const missing = group.filter(g => !g.iconUrl).map(g => g.id);
+      const images = missing.length ? await thumbnails(missing, signal) : {};
       for (const game of group) {
         if (signal?.aborted) throw new Error('Stopped');
         let batch = db.prepare('SELECT * FROM batches WHERE keyword = ? AND game_count < ? ORDER BY batch_no DESC LIMIT 1').get(keyword, BATCH_SIZE);
@@ -281,33 +294,29 @@ async function publish(guild, games, keyword, signal) {
 }
 
 const commands = [
-  new SlashCommandBuilder().setName('scan').setDescription('Scan recently created obby games'),
-  new SlashCommandBuilder().setName('start').setDescription('Start automatic discovery'),
+  new SlashCommandBuilder().setName('scan').setDescription('Find and publish promising new games'),
+  new SlashCommandBuilder().setName('start').setDescription('Start automatic scouting'),
   new SlashCommandBuilder().setName('stop').setDescription('Stop automatic discovery'),
   new SlashCommandBuilder().setName('game').setDescription('Look up a game by universe ID')
     .addStringOption(o => o.setName('universe_id').setDescription('Roblox universe ID').setRequired(true)),
+  new SlashCommandBuilder().setName('scout-add').setDescription('Track a game you found while scouting')
+    .addStringOption(o => o.setName('game').setDescription('Roblox game URL or universe ID').setRequired(true))
+    .addBooleanOption(o => o.setName('ad_observed').setDescription('Did you personally see the Ad label?')),
   new SlashCommandBuilder().setName('about').setDescription('Show discovery settings')
 ].map(c => c.toJSON());
 let automatic = null;
 async function automaticSearch(guild, channel, controller) {
   const { signal } = controller;
-  let index = 0;
   while (!signal.aborted) {
-    const keyword = WORDS[index++ % WORDS.length];
     try {
-      const { games, batchKeyword } = await discover(keyword, signal);
+      const { games, batchKeyword } = await discover('scouting', signal);
       const added = await publish(guild, games, batchKeyword, signal);
-      await channel.send(`🔍 ${batchKeyword} complete. Matches: ${games.length}, new: ${added}.`);
-      if (batchKeyword === 'trending') {
-        await sleep(600000, undefined, { signal });
-        continue;
-      }
+      if (added) await channel.send(`🔍 Scouting complete. New candidates: ${added}.`);
     } catch (error) {
       if (signal.aborted) break;
       console.error('Automatic search:', error.message);
-      await channel.send(`Search failed: ${error.message.slice(0, 180)}`).catch(() => {});
     }
-    try { await sleep(60000, undefined, { signal }); } catch { break; }
+    try { await sleep(1800000, undefined, { signal }); } catch { break; }
   }
 }
 client.once(Events.ClientReady, async ready => {
@@ -323,8 +332,8 @@ client.on(Events.InteractionCreate, async interaction => {
   try {
     if (interaction.guildId !== GUILD_ID) return await interaction.reply({ content: 'Use this command in the configured server.', ephemeral: true });
     if (interaction.commandName === 'about')
-      return await interaction.reply(`Roblox discovery • age ≤ ${AGE_DAYS} days • CCU ${MIN_CCU}–${MAX_CCU} • visits ≤ ${MAX_VISITS} • batch size ${BATCH_SIZE}`);
-    if (['start', 'stop', 'scan'].includes(interaction.commandName) && !interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels))
+      return await interaction.reply(`Scouting • age ≤ ${AGE_DAYS} days • prefers 10–200 CCU and ≤200k visits • scans every 30 minutes. Use /scout-add to track a game and mark an observed Ad. Sponsorship and quality need human review.`);
+    if (['start', 'stop', 'scan', 'scout-add'].includes(interaction.commandName) && !interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels))
       return await interaction.reply({ content: 'Manage Channels permission is required.', ephemeral: true });
     if (interaction.commandName === 'start') {
       if (automatic) return await interaction.reply('Automatic discovery is already running.');
@@ -342,9 +351,15 @@ client.on(Events.InteractionCreate, async interaction => {
     }
     await interaction.deferReply();
     if (interaction.commandName === 'scan') {
-      const { games, batchKeyword } = await discover('obby');
+      const { games, batchKeyword, examined, providerError } = await discover('scouting');
       const added = await publish(interaction.guild, games, batchKeyword);
-      return await interaction.editReply(`Scan complete (${batchKeyword}). Matches: ${games.length}, new: ${added}.`);
+      return await interaction.editReply(`Scan complete. Examined: ${examined}, matches: ${games.length}, new: ${added}.` +
+        (providerError ? ` RoWatcher unavailable: ${providerError.slice(0, 100)}. Used available fallback data.` : ''));
+    }
+    if (interaction.commandName === 'scout-add') {
+      const game = await scout.addManual(interaction.options.getString('game', true),
+        interaction.options.getBoolean('ad_observed') || false);
+      return await interaction.editReply(`Tracking ${game.name}. It will appear in scans if it meets the scouting filters.`);
     }
     if (interaction.commandName === 'game') {
       const id = interaction.options.getString('universe_id', true);

@@ -1,0 +1,49 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { scoreCandidate, createScout, normalizeWatcher } = require('./scout');
+const DAY = 86400000;
+const now = Date.now();
+const base = { id: 123, name: 'Build a Farm', created: new Date(now - 10 * DAY).toISOString(),
+  playing: 50, visits: 50000, delta24: 15 };
+
+test('screens for young, small and growing games', () => {
+  assert.ok(scoreCandidate(base, { now }));
+  assert.equal(scoreCandidate({ ...base, created: new Date(now - 90 * DAY).toISOString() }, { now }), null);
+  assert.equal(scoreCandidate({ ...base, delta24: 0 }, { now }), null);
+  assert.equal(scoreCandidate({ ...base, playing: 900, delta24: 1 }, { now }), null);
+  assert.ok(scoreCandidate({ ...base, playing: 900, delta24: 150 }, { now }));
+  assert.ok(scoreCandidate({ ...base, delta24: 0 }, { now, adAt: now }));
+  assert.equal(scoreCandidate({ ...base, visits: 3000000 }, { now }), null);
+});
+
+test('normalizes provider timestamps and metrics', () => {
+  const g = normalizeWatcher({ universeId: 123, rootPlaceId: 456, robloxCreatedAt: base.created,
+    lastScraped: new Date(now).toISOString(), playing: 50, visits: 50000, ccuDelta24h: 15 });
+  assert.equal(g.id, 123);
+  assert.equal(g.observedAt, now);
+  assert.equal(g.delta24, 15);
+});
+
+test('tracks manually observed ads and preserves partial provider results', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER)');
+  let calls = 0;
+  const scout = createScout({ db,
+    getJson: async () => {
+      if (++calls > 1) throw Object.assign(new Error('rate limited'), { status: 429 });
+      return { data: [{ universeId: 123, rootPlaceId: 456, name: base.name,
+        robloxCreatedAt: base.created, lastScraped: new Date(now).toISOString(),
+        playing: 50, visits: 50000, ccuDelta24h: 15 }] };
+    },
+    details: async () => [{ ...base, created: base.created }]
+  });
+  await scout.addManual('123', true);
+  const result = await scout.discover();
+  assert.equal(result.providerError, 'rate limited');
+  assert.equal(result.games.length, 1);
+  assert.ok(result.games[0].adAt);
+  assert.equal(result.games[0].source, 'RoWatcher');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM scout_budget').get().n, 1);
+  db.close();
+});
